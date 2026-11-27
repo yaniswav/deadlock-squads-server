@@ -29,6 +29,7 @@ interface MemberRow {
   joined_at: number;
   last_seen_at: number | null;
   display_name: string | null;
+  in_game_at: number | null;
 }
 
 interface SharedLoadoutRow extends LoadoutRow {
@@ -43,6 +44,7 @@ interface NewInvite {
 }
 
 const SEEN_WRITE_INTERVAL_MS = 30_000;
+const IN_GAME_TTL_MS = 3 * 60 * 1000;
 
 const toIso = (timestamp: number) => new Date(timestamp).toISOString();
 
@@ -64,6 +66,18 @@ export const setDisplayName = (
 ): void => {
   db.run("UPDATE users SET display_name = ? WHERE steam_id = ?", [
     displayName,
+    steamId,
+  ]);
+};
+
+export const setInGame = (
+  db: Database,
+  steamId: string,
+  inGame: boolean,
+  now: number,
+): void => {
+  db.run("UPDATE users SET in_game_at = ? WHERE steam_id = ?", [
+    inGame ? now : null,
     steamId,
   ]);
 };
@@ -288,11 +302,19 @@ export const setSharesSkins = (
 /**
  * The only path to another user's loadout and last-seen time: both are returned
  * solely for members who share skins in a squad the caller also belongs to, and
- * for the caller themself. Display names are shown for every member so squads stay identifiable.
+ * for the caller themself, as is the in-game status, which goes stale on its own
+ * when the manager stops reporting. Display names are shown for every member so squads stay identifiable.
  */
+const isInGame = (member: MemberRow, now: number): boolean =>
+  member.in_game_at !== null &&
+  member.last_seen_at !== null &&
+  now - member.in_game_at <= IN_GAME_TTL_MS &&
+  now - member.last_seen_at <= IN_GAME_TTL_MS;
+
 export const listSquads = (
   db: Database,
   steamId: string,
+  now: number,
   onlySquadId: string | null = null,
 ): Squad[] => {
   const params = { steamId, squadId: onlySquadId };
@@ -307,7 +329,7 @@ export const listSquads = (
   const members = Map.groupBy(
     db
       .query<MemberRow, typeof params>(
-        `SELECT m.squad_id, m.steam_id, m.shares_skins, m.joined_at, u.last_seen_at, u.display_name
+        `SELECT m.squad_id, m.steam_id, m.shares_skins, m.joined_at, u.last_seen_at, u.display_name, u.in_game_at
          FROM squad_members me JOIN squad_members m ON m.squad_id = me.squad_id
          JOIN users u ON u.steam_id = m.steam_id
          WHERE me.steam_id = $steamId AND ($squadId IS NULL OR me.squad_id = $squadId)
@@ -347,6 +369,10 @@ export const listSquads = (
             ? toIso(member.last_seen_at)
             : null,
         displayName: member.display_name,
+        inGame:
+          member.shares_skins === 1 || member.steam_id === steamId
+            ? isInGame(member, now)
+            : null,
       }),
     ),
   }));
@@ -356,8 +382,9 @@ export const getSquad = (
   db: Database,
   steamId: string,
   squadId: string,
+  now: number,
 ): Squad => {
-  const [squad] = listSquads(db, steamId, squadId);
+  const [squad] = listSquads(db, steamId, now, squadId);
   if (!squad) throw new NotFoundError("Squad not found");
   return squad;
 };

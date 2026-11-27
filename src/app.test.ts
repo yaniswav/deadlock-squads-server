@@ -8,6 +8,7 @@ import {
   type LoadoutHero,
   type PublishLoadoutInput,
   type UpdateProfileInput,
+  type UpdateStatusInput,
   type UpdateSquadMembershipInput,
   MAX_LOADOUT_BYTES,
   MAX_SQUAD_MEMBERS,
@@ -34,6 +35,7 @@ type RequestBody =
   | CreateInviteInput
   | UpdateSquadMembershipInput
   | UpdateProfileInput
+  | UpdateStatusInput
   | PublishLoadoutInput;
 
 const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
@@ -598,6 +600,159 @@ describe("display names", () => {
 
     advance(10 * 60 * 1000);
     expect((await rename(call, ALICE, "Back")).status).toBe(204);
+  });
+});
+
+const reportInGame = (
+  call: ReturnType<typeof setup>["call"],
+  caller: string,
+  inGame: boolean,
+) => call(caller, "PUT", "/v1/me/status", { inGame });
+
+const inGameSeenBy = async (
+  squadsOf: ReturnType<typeof setup>["squadsOf"],
+  viewer: string,
+) =>
+  Object.fromEntries(
+    (await squadsOf(viewer))[0]?.members.map((member) => [
+      member.steamId,
+      member.inGame,
+    ]) ?? [],
+  );
+
+describe("in-game status", () => {
+  const TTL_MS = 3 * 60 * 1000;
+  const SEEN_INTERVAL_MS = 30_000;
+
+  it("stores the report and clears it, reading false before any report", async () => {
+    const { db, call, createSquad, join, squadsOf } = setup();
+    const { invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    const stored = () =>
+      db
+        .query<{ in_game_at: number | null }, [string]>(
+          "SELECT in_game_at FROM users WHERE steam_id = ?",
+        )
+        .get(BOB)?.in_game_at;
+
+    expect(await inGameSeenBy(squadsOf, ALICE)).toEqual({
+      [ALICE]: false,
+      [BOB]: false,
+    });
+    expect((await reportInGame(call, BOB, true)).status).toBe(204);
+    expect(stored()).toBe(START);
+    expect(await inGameSeenBy(squadsOf, ALICE)).toEqual({
+      [ALICE]: false,
+      [BOB]: true,
+    });
+
+    expect((await reportInGame(call, BOB, false)).status).toBe(204);
+    expect(stored()).toBeNull();
+    expect((await inGameSeenBy(squadsOf, ALICE))[BOB]).toBe(false);
+  });
+
+  it("expires after three minutes without a new report", async () => {
+    const { advance, call, createSquad, join, squadsOf } = setup();
+    const { invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await reportInGame(call, BOB, true);
+
+    advance(TTL_MS);
+    expect((await inGameSeenBy(squadsOf, ALICE))[BOB]).toBe(true);
+    advance(1);
+    expect((await inGameSeenBy(squadsOf, ALICE))[BOB]).toBe(false);
+  });
+
+  it("expires when the member was last seen more than three minutes ago", async () => {
+    const { advance, call, createSquad, join, squadsOf } = setup();
+    const { invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    advance(SEEN_INTERVAL_MS - 1);
+    await reportInGame(call, BOB, true);
+
+    advance(TTL_MS - SEEN_INTERVAL_MS + 1);
+    expect((await inGameSeenBy(squadsOf, ALICE))[BOB]).toBe(true);
+    advance(1);
+    expect((await inGameSeenBy(squadsOf, ALICE))[BOB]).toBe(false);
+  });
+
+  it("hides the status of members who do not share skins, but not from themselves", async () => {
+    const { call, createSquad, join, squadsOf } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await join(CAROL, invite.code);
+    await call(CAROL, "PATCH", `/v1/squads/${squad.id}/me`, {
+      sharesSkins: false,
+    });
+    await reportInGame(call, BOB, true);
+    await reportInGame(call, CAROL, true);
+
+    expect(await inGameSeenBy(squadsOf, ALICE)).toEqual({
+      [ALICE]: false,
+      [BOB]: true,
+      [CAROL]: null,
+    });
+    expect(await inGameSeenBy(squadsOf, CAROL)).toEqual({
+      [ALICE]: false,
+      [BOB]: true,
+      [CAROL]: true,
+    });
+  });
+
+  it("is returned by the join and create responses too", async () => {
+    const { call, createSquad, join } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    expect(squad.members.map((member) => member.inGame)).toEqual([false]);
+    await reportInGame(call, ALICE, true);
+
+    const joined = await join(BOB, invite.code);
+    expect(
+      squadSchema
+        .parse(await joined.json())
+        .members.map((member) => [member.steamId, member.inGame]),
+    ).toEqual([
+      [ALICE, true],
+      [BOB, false],
+    ]);
+  });
+
+  it("rejects a missing or non-boolean value", async () => {
+    const { app } = setup();
+    const send = (body: string) =>
+      app.request("/v1/me/status", {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-steam-id": ALICE },
+        body,
+      });
+    expect((await send("{}")).status).toBe(400);
+    expect((await send('{"inGame":"yes"}')).status).toBe(400);
+  });
+
+  it("applies the admission rules of every other route", async () => {
+    const { call, createSquad, join } = setup();
+    expect((await reportInGame(call, UNLISTED, true)).status).toBe(403);
+
+    const { invite } = await createSquad(ALICE);
+    await join(UNLISTED, invite.code);
+    expect((await reportInGame(call, UNLISTED, true)).status).toBe(204);
+
+    const strict = setup("strict");
+    expect((await reportInGame(strict.call, UNLISTED, true)).status).toBe(403);
+    expect(
+      (await strict.app.request("/v1/me/status", { method: "PUT" })).status,
+    ).toBe(401);
+  });
+
+  it("throttles reports per Steam account until the window passes", async () => {
+    const { advance, call } = setup();
+    for (let attempt = 0; attempt < 12; attempt++) {
+      expect((await reportInGame(call, ALICE, true)).status).toBe(204);
+    }
+    expect((await reportInGame(call, ALICE, true)).status).toBe(429);
+    expect((await reportInGame(call, BOB, true)).status).toBe(204);
+
+    advance(60 * 1000);
+    expect((await reportInGame(call, ALICE, false)).status).toBe(204);
   });
 });
 

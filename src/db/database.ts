@@ -66,6 +66,7 @@ const migrations: readonly string[] = [
   `,
   "ALTER TABLE users ADD COLUMN last_seen_at INTEGER;",
   "ALTER TABLE users ADD COLUMN display_name TEXT;",
+  "ALTER TABLE users ADD COLUMN in_game_at INTEGER;",
 ];
 
 export const migrate = (db: Database): void => {

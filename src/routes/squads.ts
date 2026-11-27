@@ -62,7 +62,7 @@ export const createSquadRoutes = (
   );
 
   return new Hono<AppEnv>()
-    .get("/", (c) => c.json(listSquads(db, c.get("steamId"))))
+    .get("/", (c) => c.json(listSquads(db, c.get("steamId"), clock())))
     .post("/", async (c) => {
       const steamId = c.get("steamId");
       if (!canCreateSquads(steamId)) {
@@ -88,7 +88,7 @@ export const createSquadRoutes = (
         now,
       );
       return c.json(
-        { squad: getSquad(db, steamId, squadId), invite: invite.response },
+        { squad: getSquad(db, steamId, squadId, now), invite: invite.response },
         201,
       );
     })
@@ -104,7 +104,7 @@ export const createSquadRoutes = (
         failedJoins.record(keys, now);
         throw new NotFoundError("Invite code is invalid or expired");
       }
-      return c.json(getSquad(db, steamId, squadId));
+      return c.json(getSquad(db, steamId, squadId, now));
     })
     .post("/:id/invites", async (c) => {
       const { expiresInHours, maxUses } = await parseJsonBody(
