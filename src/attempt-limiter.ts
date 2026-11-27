@@ -1,0 +1,40 @@
+interface AttemptWindow {
+  attempts: number;
+  resetAt: number;
+}
+
+const MAX_TRACKED_KEYS = 10_000;
+
+/** Counts attempts per key in fixed windows; a key is blocked once it reaches `maxAttempts`. */
+export const createAttemptLimiter = (maxAttempts: number, windowMs: number) => {
+  const windows = new Map<string, AttemptWindow>();
+
+  const pruneExpired = (now: number) => {
+    for (const [key, window] of windows) {
+      if (window.resetAt <= now) windows.delete(key);
+    }
+  };
+
+  return {
+    isBlocked: (keys: readonly string[], now: number): boolean =>
+      keys.some((key) => {
+        const window = windows.get(key);
+        return (
+          window !== undefined &&
+          window.resetAt > now &&
+          window.attempts >= maxAttempts
+        );
+      }),
+    record: (keys: readonly string[], now: number): void => {
+      for (const key of keys) {
+        const window = windows.get(key);
+        if (window && window.resetAt > now) {
+          window.attempts += 1;
+        } else {
+          windows.set(key, { attempts: 1, resetAt: now + windowMs });
+        }
+      }
+      if (windows.size > MAX_TRACKED_KEYS) pruneExpired(now);
+    },
+  };
+};

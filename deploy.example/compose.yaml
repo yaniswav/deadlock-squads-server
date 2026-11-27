@@ -1,0 +1,15 @@
+# Serveur de synchronisation des skins entre amis (Deadlock Mod Manager).
+# Un seul conteneur : la base SQLite vit dans le volume nomme sync-data (/data).
+# Les secrets et la liste des Steam ID autorises sont dans /srv/stacks/deadlock/.env (voir .env.example).
+services:
+  sync:
+    image: deadlock-sync:2026-11-27-2
+    restart: unless-stopped
+    mem_limit: 192m
+    env_file: /srv/stacks/deadlock/.env
+    ports:
+      - "127.0.0.1:3010:3010"
+    volumes:
+      - sync-data:/data
+volumes:
+  sync-data:

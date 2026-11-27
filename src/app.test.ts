@@ -1,0 +1,620 @@
+import type { Database } from "bun:sqlite";
+import { describe, expect, it } from "bun:test";
+import {
+  type CreateInviteInput,
+  type CreateSquadInput,
+  createSquadResponseSchema,
+  type JoinSquadInput,
+  type LoadoutHero,
+  type PublishLoadoutInput,
+  type UpdateProfileInput,
+  type UpdateSquadMembershipInput,
+  MAX_LOADOUT_BYTES,
+  MAX_SQUAD_MEMBERS,
+  MAX_SQUADS_PER_USER,
+  ownLoadoutSchema,
+  squadInviteSchema,
+  squadSchema,
+  squadsResponseSchema,
+} from "@deadlock-mods/shared";
+import { createApp } from "./app";
+import { openDatabase } from "./db/database";
+
+const steamId = (n: number) => `7656119${String(n).padStart(10, "0")}`;
+const ALICE = steamId(1);
+const BOB = steamId(2);
+const CAROL = steamId(3);
+const UNLISTED = steamId(99);
+const HOUR_MS = 60 * 60 * 1000;
+const START = Date.parse("2026-01-01T00:00:00Z");
+
+type RequestBody =
+  | CreateSquadInput
+  | JoinSquadInput
+  | CreateInviteInput
+  | UpdateSquadMembershipInput
+  | UpdateProfileInput
+  | PublishLoadoutInput;
+
+const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
+  let time = START;
+  const db = openDatabase(":memory:");
+  const app = createApp({
+    db,
+    publicUrl: "https://sync.example.com",
+    accessMode,
+    allowedSteamIds: new Set([ALICE, BOB, CAROL]),
+    resolveSteamId: async (c) => c.req.header("x-steam-id") ?? null,
+    resolveClientIp: () => "127.0.0.1",
+    verifySteamAssertion: async () => false,
+    clock: () => time,
+  });
+
+  const advance = (ms: number) => {
+    time += ms;
+  };
+
+  const call = (
+    caller: string,
+    method: string,
+    path: string,
+    body?: RequestBody,
+  ) =>
+    app.request(path, {
+      method,
+      headers: { "content-type": "application/json", "x-steam-id": caller },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+
+  const createSquad = async (
+    owner: string,
+    durationHours: number | null = null,
+  ) => {
+    const res = await call(owner, "POST", "/v1/squads", {
+      name: "Squad",
+      durationHours,
+    });
+    expect(res.status).toBe(201);
+    return createSquadResponseSchema.parse(await res.json());
+  };
+
+  const createInvite = async (
+    owner: string,
+    squadId: string,
+    expiresInHours: number,
+    maxUses: number | null,
+  ) => {
+    const res = await call(owner, "POST", `/v1/squads/${squadId}/invites`, {
+      expiresInHours,
+      maxUses,
+    });
+    expect(res.status).toBe(201);
+    return squadInviteSchema.parse(await res.json()).code;
+  };
+
+  const join = (caller: string, code: string) =>
+    call(caller, "POST", "/v1/squads/join", { code });
+
+  const squadsOf = async (caller: string) => {
+    const res = await call(caller, "GET", "/v1/squads");
+    expect(res.status).toBe(200);
+    return squadsResponseSchema.parse(await res.json());
+  };
+
+  const publish = (caller: string, heroes: LoadoutHero[]) =>
+    call(caller, "PUT", "/v1/loadout", { loadout: { version: "1", heroes } });
+
+  return {
+    db,
+    app,
+    advance,
+    call,
+    createSquad,
+    createInvite,
+    join,
+    squadsOf,
+    publish,
+  };
+};
+
+const countRows = (db: Database, table: string) =>
+  db
+    .query<{ count: number }, []>(`SELECT COUNT(*) AS count FROM ${table}`)
+    .get()?.count;
+
+const hazeSkin: LoadoutHero[] = [
+  { heroKey: "haze", mods: [{ remoteId: "1", submissionType: "mod" }] },
+];
+
+describe("admission", () => {
+  it("serves health without identity and rejects other requests without one", async () => {
+    const { app } = setup();
+    expect((await app.request("/health")).status).toBe(200);
+    expect((await app.request("/v1/squads")).status).toBe(401);
+  });
+
+  it("identifies itself on /info to anyone, exposing nothing else", async () => {
+    const { app } = setup("strict");
+    const res = await app.request("/info");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(await res.json()).toStrictEqual({
+      app: "deadlock-mod-manager-sync",
+      protocol: 1,
+    });
+  });
+
+  it("limits an unlisted account to joining until it belongs to a live squad", async () => {
+    const { call, createSquad, join, publish, advance } = setup();
+    const createOwn = () =>
+      call(UNLISTED, "POST", "/v1/squads", {
+        name: "Mine",
+        durationHours: null,
+      });
+    const outsiderStatuses = async () => [
+      (await call(UNLISTED, "GET", "/v1/squads")).status,
+      (await call(UNLISTED, "GET", "/v1/loadout")).status,
+      (await publish(UNLISTED, hazeSkin)).status,
+      (await createOwn()).status,
+    ];
+
+    expect(await outsiderStatuses()).toEqual([403, 403, 403, 403]);
+    expect((await join(UNLISTED, "x".repeat(20))).status).toBe(404);
+
+    const { invite } = await createSquad(ALICE, 1);
+    expect((await join(UNLISTED, invite.code)).status).toBe(200);
+    expect((await call(UNLISTED, "GET", "/v1/squads")).status).toBe(200);
+    expect((await publish(UNLISTED, hazeSkin)).status).toBe(200);
+    expect((await createOwn()).status).toBe(403);
+
+    advance(2 * HOUR_MS);
+    expect(await outsiderStatuses()).toEqual([403, 403, 403, 403]);
+  });
+
+  it("cuts an unlisted member off once it leaves or is kicked from its last squad", async () => {
+    const { call, createSquad, join } = setup();
+    const first = await createSquad(ALICE);
+    const second = await createSquad(BOB);
+    await join(UNLISTED, first.invite.code);
+    await join(UNLISTED, second.invite.code);
+    const listStatus = async () =>
+      (await call(UNLISTED, "GET", "/v1/squads")).status;
+
+    const leave = await call(
+      UNLISTED,
+      "POST",
+      `/v1/squads/${first.squad.id}/leave`,
+    );
+    expect(leave.status).toBe(204);
+    expect(await listStatus()).toBe(200);
+
+    const kick = await call(
+      BOB,
+      "DELETE",
+      `/v1/squads/${second.squad.id}/members/${UNLISTED}`,
+    );
+    expect(kick.status).toBe(204);
+    expect(await listStatus()).toBe(403);
+  });
+
+  it("refuses an unlisted account everywhere in strict mode, invite code included", async () => {
+    const { createSquad, call } = setup("strict");
+    const squad = await createSquad(ALICE);
+    const joined = await call(UNLISTED, "POST", "/v1/squads/join", {
+      code: squad.invite.code,
+    });
+    expect(joined.status).toBe(403);
+    expect((await call(UNLISTED, "GET", "/v1/squads")).status).toBe(403);
+    expect((await call(BOB, "GET", "/v1/squads")).status).toBe(200);
+  });
+
+  it("fully admits every signed-in account in open mode", async () => {
+    const { call } = setup("open");
+    const created = await call(UNLISTED, "POST", "/v1/squads", {
+      name: "Open server",
+      durationHours: null,
+    });
+    expect(created.status).toBe(201);
+  });
+});
+
+describe("loadout access", () => {
+  it("shows a loadout only through a shared squad where its owner shares skins", async () => {
+    const { createSquad, join, squadsOf, publish, call } = setup();
+    const first = await createSquad(ALICE);
+    await join(BOB, first.invite.code);
+    const second = await createSquad(BOB);
+    await join(CAROL, second.invite.code);
+    await publish(BOB, hazeSkin);
+    await publish(CAROL, hazeSkin);
+
+    const loadoutsSeenBy = async (viewer: string) =>
+      (await squadsOf(viewer)).flatMap((squad) =>
+        squad.members
+          .filter((member) => member.loadout !== null)
+          .map((member) => `${squad.id}:${member.steamId}`),
+      );
+
+    expect(await loadoutsSeenBy(ALICE)).toEqual([`${first.squad.id}:${BOB}`]);
+    expect(await loadoutsSeenBy(CAROL)).toEqual([
+      `${second.squad.id}:${BOB}`,
+      `${second.squad.id}:${CAROL}`,
+    ]);
+
+    const toggle = await call(BOB, "PATCH", `/v1/squads/${first.squad.id}/me`, {
+      sharesSkins: false,
+    });
+    expect(toggle.status).toBe(204);
+
+    expect(await loadoutsSeenBy(ALICE)).toEqual([]);
+    const [aliceView] = await squadsOf(ALICE);
+    expect(aliceView?.members).toContainEqual(
+      expect.objectContaining({
+        steamId: BOB,
+        sharesSkins: false,
+        loadout: null,
+      }),
+    );
+    expect(await loadoutsSeenBy(CAROL)).toContain(`${second.squad.id}:${BOB}`);
+  });
+
+  it("hides expired squads and deletes them lazily", async () => {
+    const { db, advance, createSquad, join, squadsOf } = setup();
+    const { invite } = await createSquad(ALICE, 1);
+    await join(BOB, invite.code);
+
+    advance(2 * HOUR_MS);
+    expect(await squadsOf(BOB)).toEqual([]);
+    expect(countRows(db, "squads")).toBe(0);
+    expect((await join(CAROL, invite.code)).status).toBe(404);
+  });
+
+  it("removes access after a kick or a leave, and hands ownership to the oldest member", async () => {
+    const { createSquad, join, squadsOf, call } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await join(CAROL, invite.code);
+
+    const memberKick = await call(
+      BOB,
+      "DELETE",
+      `/v1/squads/${squad.id}/members/${CAROL}`,
+    );
+    expect(memberKick.status).toBe(403);
+
+    const kick = await call(
+      ALICE,
+      "DELETE",
+      `/v1/squads/${squad.id}/members/${CAROL}`,
+    );
+    expect(kick.status).toBe(204);
+    expect(await squadsOf(CAROL)).toEqual([]);
+    expect((await join(CAROL, invite.code)).status).toBe(404);
+    expect(
+      (await call(CAROL, "POST", `/v1/squads/${squad.id}/leave`)).status,
+    ).toBe(404);
+
+    expect(
+      (await call(ALICE, "POST", `/v1/squads/${squad.id}/leave`)).status,
+    ).toBe(204);
+    expect(await squadsOf(ALICE)).toEqual([]);
+    const [bobView] = await squadsOf(BOB);
+    expect(bobView?.ownerSteamId).toBe(BOB);
+    expect(bobView?.members.map((member) => member.steamId)).toEqual([BOB]);
+
+    await call(BOB, "POST", `/v1/squads/${squad.id}/leave`);
+    expect((await call(BOB, "DELETE", `/v1/squads/${squad.id}`)).status).toBe(
+      404,
+    );
+  });
+
+  it("lets only the owner delete a squad", async () => {
+    const { createSquad, join, squadsOf, call } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+
+    expect((await call(BOB, "DELETE", `/v1/squads/${squad.id}`)).status).toBe(
+      403,
+    );
+    expect((await call(ALICE, "DELETE", `/v1/squads/${squad.id}`)).status).toBe(
+      204,
+    );
+    expect(await squadsOf(BOB)).toEqual([]);
+  });
+});
+
+describe("invites", () => {
+  it("honours max uses without spending a use on an existing member", async () => {
+    const { createSquad, createInvite, join } = setup();
+    const { squad } = await createSquad(ALICE);
+    const code = await createInvite(ALICE, squad.id, 1, 1);
+
+    expect(code.length).toBeGreaterThanOrEqual(16);
+    expect((await join(ALICE, code)).status).toBe(200);
+    const joined = await join(BOB, code);
+    expect(joined.status).toBe(200);
+    expect(squadSchema.parse(await joined.json()).id).toBe(squad.id);
+    expect((await join(CAROL, code)).status).toBe(404);
+  });
+
+  it("rejects an expired invite", async () => {
+    const { advance, createSquad, createInvite, join } = setup();
+    const { squad } = await createSquad(ALICE);
+    const code = await createInvite(ALICE, squad.id, 1, null);
+
+    advance(2 * HOUR_MS);
+    expect((await join(BOB, code)).status).toBe(404);
+  });
+
+  it("lets only the owner create invites", async () => {
+    const { createSquad, join, call } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    const body = { expiresInHours: 1, maxUses: 1 };
+
+    const outsider = await call(
+      BOB,
+      "POST",
+      `/v1/squads/${squad.id}/invites`,
+      body,
+    );
+    expect(outsider.status).toBe(404);
+    await join(BOB, invite.code);
+    const member = await call(
+      BOB,
+      "POST",
+      `/v1/squads/${squad.id}/invites`,
+      body,
+    );
+    expect(member.status).toBe(403);
+  });
+
+  it("blocks code guessing per Steam account until the window passes", async () => {
+    const { advance, createSquad, join } = setup();
+    const { invite } = await createSquad(ALICE);
+    const wrongCode = "x".repeat(20);
+
+    for (let attempt = 0; attempt < 10; attempt++) {
+      expect((await join(BOB, wrongCode)).status).toBe(404);
+    }
+    expect((await join(BOB, invite.code)).status).toBe(429);
+    expect((await join(CAROL, invite.code)).status).toBe(200);
+
+    advance(HOUR_MS);
+    expect((await join(BOB, invite.code)).status).toBe(200);
+  });
+});
+
+describe("caps", () => {
+  it("caps squad size", async () => {
+    const { createSquad, join } = setup();
+    const { invite } = await createSquad(ALICE);
+    for (let member = 1; member < MAX_SQUAD_MEMBERS; member++) {
+      expect((await join(steamId(100 + member), invite.code)).status).toBe(200);
+    }
+    expect((await join(BOB, invite.code)).status).toBe(409);
+  });
+
+  it("caps the squads one user belongs to", async () => {
+    const { createSquad, call } = setup();
+    for (let squad = 0; squad < MAX_SQUADS_PER_USER; squad++) {
+      await createSquad(ALICE);
+    }
+    const res = await call(ALICE, "POST", "/v1/squads", {
+      name: "One too many",
+      durationHours: null,
+    });
+    expect(res.status).toBe(409);
+  });
+
+  it("trims squad names and rejects blank or long ones", async () => {
+    const { call } = setup();
+    const create = (name: string) =>
+      call(ALICE, "POST", "/v1/squads", { name, durationHours: null });
+
+    const created = await create("  Friday stack  ");
+    expect(
+      createSquadResponseSchema.parse(await created.json()).squad.name,
+    ).toBe("Friday stack");
+    expect((await create("   ")).status).toBe(400);
+    expect((await create("x".repeat(41))).status).toBe(400);
+  });
+
+  it("rejects request bodies over the size limit", async () => {
+    const { app } = setup();
+    const res = await app.request("/v1/loadout", {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-steam-id": ALICE },
+      body: "x".repeat(2 * MAX_LOADOUT_BYTES + 1),
+    });
+    expect(res.status).toBe(413);
+  });
+});
+
+describe("own loadout", () => {
+  it("bumps the revision on every publish, including a clearing one", async () => {
+    const { call, publish } = setup();
+    expect((await call(ALICE, "GET", "/v1/loadout")).status).toBe(404);
+
+    const revisions: number[] = [];
+    for (const heroes of [hazeSkin, hazeSkin, []]) {
+      const res = await publish(ALICE, heroes);
+      revisions.push(ownLoadoutSchema.parse(await res.json()).revision);
+    }
+    expect(revisions).toEqual([1, 2, 3]);
+
+    const own = ownLoadoutSchema.parse(
+      await (await call(ALICE, "GET", "/v1/loadout")).json(),
+    );
+    expect(own.revision).toBe(3);
+    expect(own.loadout.heroes).toEqual([]);
+  });
+});
+
+const lastSeenOf = (db: Database, id: string) =>
+  db
+    .query<{ last_seen_at: number | null }, [string]>(
+      "SELECT last_seen_at FROM users WHERE steam_id = ?",
+    )
+    .get(id)?.last_seen_at;
+
+describe("presence", () => {
+  const SEEN_INTERVAL_MS = 30_000;
+
+  it("stamps authenticated requests at most once per 30 seconds", async () => {
+    const { db, advance, call } = setup();
+    await call(ALICE, "GET", "/v1/squads");
+    expect(lastSeenOf(db, ALICE)).toBe(START);
+
+    advance(SEEN_INTERVAL_MS - 1);
+    await call(ALICE, "GET", "/v1/squads");
+    expect(lastSeenOf(db, ALICE)).toBe(START);
+
+    advance(1);
+    await call(ALICE, "GET", "/v1/squads");
+    expect(lastSeenOf(db, ALICE)).toBe(START + SEEN_INTERVAL_MS);
+  });
+
+  it("does not stamp unauthenticated requests or accounts refused in strict mode", async () => {
+    const { db, app, call } = setup("strict");
+    await app.request("/v1/squads");
+    await call(UNLISTED, "GET", "/v1/squads");
+
+    expect(countRows(db, "users")).toBe(0);
+    await call(BOB, "GET", "/v1/squads");
+    expect(lastSeenOf(db, UNLISTED)).toBeUndefined();
+    expect(lastSeenOf(db, BOB)).toBe(START);
+  });
+
+  it("shows last seen only for members who share skins, and for the caller", async () => {
+    const { advance, call, createSquad, join, squadsOf } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await join(CAROL, invite.code);
+    advance(SEEN_INTERVAL_MS);
+    await call(BOB, "GET", "/v1/squads");
+    await call(CAROL, "PATCH", `/v1/squads/${squad.id}/me`, {
+      sharesSkins: false,
+    });
+
+    const lastSeenBy = async (viewer: string) => {
+      const [view] = await squadsOf(viewer);
+      return Object.fromEntries(
+        view?.members.map((member) => [member.steamId, member.lastSeenAt]) ??
+          [],
+      );
+    };
+    const now = new Date(START + SEEN_INTERVAL_MS).toISOString();
+
+    expect(await lastSeenBy(ALICE)).toEqual({
+      [ALICE]: now,
+      [BOB]: now,
+      [CAROL]: null,
+    });
+    expect(await lastSeenBy(CAROL)).toEqual({
+      [ALICE]: now,
+      [BOB]: now,
+      [CAROL]: now,
+    });
+  });
+});
+
+const rename = (
+  call: ReturnType<typeof setup>["call"],
+  caller: string,
+  displayName: string,
+) => call(caller, "PUT", "/v1/me", { displayName });
+
+describe("display names", () => {
+  it("stores the trimmed name and shows it to every member, sharing skins or not", async () => {
+    const { call, createSquad, join, squadsOf } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await join(CAROL, invite.code);
+    await call(BOB, "PATCH", `/v1/squads/${squad.id}/me`, {
+      sharesSkins: false,
+    });
+
+    expect((await rename(call, BOB, "  Bob the Builder  ")).status).toBe(204);
+    expect((await rename(call, CAROL, "Bob the Builder")).status).toBe(204);
+
+    const namesSeenBy = async (viewer: string) =>
+      Object.fromEntries(
+        (await squadsOf(viewer))[0]?.members.map((member) => [
+          member.steamId,
+          member.displayName,
+        ]) ?? [],
+      );
+    const expected = {
+      [ALICE]: null,
+      [BOB]: "Bob the Builder",
+      [CAROL]: "Bob the Builder",
+    };
+    expect(await namesSeenBy(ALICE)).toEqual(expected);
+    expect(await namesSeenBy(CAROL)).toEqual(expected);
+
+    const joined = await join(ALICE, invite.code);
+    expect(
+      squadSchema
+        .parse(await joined.json())
+        .members.find((member) => member.steamId === BOB)?.displayName,
+    ).toBe("Bob the Builder");
+  });
+
+  it("rejects blank, missing and over-long names", async () => {
+    const { app, call } = setup();
+    expect((await rename(call, ALICE, "   ")).status).toBe(400);
+    expect((await rename(call, ALICE, "x".repeat(33))).status).toBe(400);
+    expect((await rename(call, ALICE, "x".repeat(32))).status).toBe(204);
+    const missing = await app.request("/v1/me", {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-steam-id": ALICE },
+      body: "{}",
+    });
+    expect(missing.status).toBe(400);
+  });
+
+  it("applies the admission rules of every other route", async () => {
+    const { call, createSquad, join } = setup();
+    expect((await rename(call, UNLISTED, "Outsider")).status).toBe(403);
+
+    const { invite } = await createSquad(ALICE);
+    await join(UNLISTED, invite.code);
+    expect((await rename(call, UNLISTED, "Outsider")).status).toBe(204);
+
+    const strict = setup("strict");
+    expect((await rename(strict.call, UNLISTED, "Outsider")).status).toBe(403);
+    expect((await strict.app.request("/v1/me", { method: "PUT" })).status).toBe(
+      401,
+    );
+  });
+
+  it("throttles renames per Steam account until the window passes", async () => {
+    const { advance, call } = setup();
+    for (let attempt = 0; attempt < 20; attempt++) {
+      expect((await rename(call, ALICE, `Name ${attempt}`)).status).toBe(204);
+    }
+    expect((await rename(call, ALICE, "One too many")).status).toBe(429);
+    expect((await rename(call, BOB, "Unaffected")).status).toBe(204);
+
+    advance(10 * 60 * 1000);
+    expect((await rename(call, ALICE, "Back")).status).toBe(204);
+  });
+});
+
+describe("invite links", () => {
+  it("returns a join link next to the code for first and later invites", async () => {
+    const { call, createSquad } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    const later = squadInviteSchema.parse(
+      await (
+        await call(ALICE, "POST", `/v1/squads/${squad.id}/invites`, {
+          expiresInHours: 1,
+          maxUses: 1,
+        })
+      ).json(),
+    );
+
+    expect(invite.link).toBe(`https://sync.example.com/join/${invite.code}`);
+    expect(later.link).toBe(`https://sync.example.com/join/${later.code}`);
+  });
+});

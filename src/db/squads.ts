@@ -1,0 +1,363 @@
+import type { Database } from "bun:sqlite";
+import {
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from "@deadlock-mods/common";
+import {
+  MAX_SQUAD_MEMBERS,
+  MAX_SQUADS_PER_USER,
+  type OwnLoadout,
+  type Squad,
+  type SquadMember,
+} from "@deadlock-mods/shared";
+import { LimitReachedError } from "../errors";
+import { type LoadoutRow, toOwnLoadout } from "./loadouts";
+
+interface SquadRow {
+  id: string;
+  name: string;
+  owner_steam_id: string;
+  expires_at: number | null;
+  created_at: number;
+}
+
+interface MemberRow {
+  squad_id: string;
+  steam_id: string;
+  shares_skins: number;
+  joined_at: number;
+  last_seen_at: number | null;
+  display_name: string | null;
+}
+
+interface SharedLoadoutRow extends LoadoutRow {
+  squad_id: string;
+  steam_id: string;
+}
+
+interface NewInvite {
+  codeHash: string;
+  expiresAt: number;
+  maxUses: number | null;
+}
+
+const SEEN_WRITE_INTERVAL_MS = 30_000;
+
+const toIso = (timestamp: number) => new Date(timestamp).toISOString();
+
+export const ensureUser = (
+  db: Database,
+  steamId: string,
+  now: number,
+): void => {
+  db.run(
+    "INSERT INTO users (steam_id, created_at) VALUES (?, ?) ON CONFLICT DO NOTHING",
+    [steamId, now],
+  );
+};
+
+export const setDisplayName = (
+  db: Database,
+  steamId: string,
+  displayName: string,
+): void => {
+  db.run("UPDATE users SET display_name = ? WHERE steam_id = ?", [
+    displayName,
+    steamId,
+  ]);
+};
+
+/** Writes at most once per `SEEN_WRITE_INTERVAL_MS`, so a burst of requests costs one write. */
+export const touchUser = (db: Database, steamId: string, now: number): void => {
+  db.run(
+    "UPDATE users SET last_seen_at = ? WHERE steam_id = ? AND (last_seen_at IS NULL OR last_seen_at <= ?)",
+    [now, steamId, now - SEEN_WRITE_INTERVAL_MS],
+  );
+};
+
+/** Expired squads are treated as gone, so they are purged before any squad access. */
+export const deleteExpired = (db: Database, now: number): void => {
+  db.run("DELETE FROM squads WHERE expires_at <= ?", [now]);
+  db.run(
+    "DELETE FROM squad_invites WHERE expires_at <= ? OR uses >= max_uses",
+    [now],
+  );
+};
+
+/** Counts expired squads until `deleteExpired` runs, so callers purge first. */
+export const belongsToSquad = (db: Database, steamId: string): boolean =>
+  db
+    .query<{ steam_id: string }, [string]>(
+      "SELECT steam_id FROM squad_members WHERE steam_id = ? LIMIT 1",
+    )
+    .get(steamId) !== null;
+
+const assertCanJoinAnotherSquad = (db: Database, steamId: string): void => {
+  const row = db
+    .query<{ count: number }, [string]>(
+      "SELECT COUNT(*) AS count FROM squad_members WHERE steam_id = ?",
+    )
+    .get(steamId);
+  if ((row?.count ?? 0) >= MAX_SQUADS_PER_USER) {
+    throw new LimitReachedError(
+      `You can be in at most ${MAX_SQUADS_PER_USER} squads`,
+    );
+  }
+};
+
+const assertSquadHasRoom = (db: Database, squadId: string): void => {
+  const row = db
+    .query<{ count: number }, [string]>(
+      "SELECT COUNT(*) AS count FROM squad_members WHERE squad_id = ?",
+    )
+    .get(squadId);
+  if ((row?.count ?? 0) >= MAX_SQUAD_MEMBERS) {
+    throw new LimitReachedError(
+      `A squad can have at most ${MAX_SQUAD_MEMBERS} members`,
+    );
+  }
+};
+
+const insertMember = (
+  db: Database,
+  squadId: string,
+  steamId: string,
+  now: number,
+): void => {
+  db.run(
+    "INSERT INTO squad_members (squad_id, steam_id, joined_at) VALUES (?, ?, ?)",
+    [squadId, steamId, now],
+  );
+};
+
+export const insertInvite = (
+  db: Database,
+  squadId: string,
+  invite: NewInvite,
+  now: number,
+): void => {
+  db.run(
+    "INSERT INTO squad_invites (code_hash, squad_id, expires_at, max_uses, created_at) VALUES (?, ?, ?, ?, ?)",
+    [invite.codeHash, squadId, invite.expiresAt, invite.maxUses, now],
+  );
+};
+
+export const createSquad = (
+  db: Database,
+  owner: { steamId: string; name: string; expiresAt: number | null },
+  invite: NewInvite,
+  now: number,
+): string =>
+  db.transaction(() => {
+    assertCanJoinAnotherSquad(db, owner.steamId);
+    const squadId = crypto.randomUUID();
+    db.run(
+      "INSERT INTO squads (id, name, owner_steam_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+      [squadId, owner.name, owner.steamId, owner.expiresAt, now],
+    );
+    insertMember(db, squadId, owner.steamId, now);
+    insertInvite(db, squadId, invite, now);
+    return squadId;
+  })();
+
+/** Non-members get the same 404 as a missing squad so ids cannot be probed. */
+const requireMembership = (
+  db: Database,
+  squadId: string,
+  steamId: string,
+): SquadRow => {
+  const squad = db
+    .query<SquadRow, [string, string]>(
+      `SELECT s.id, s.name, s.owner_steam_id, s.expires_at, s.created_at
+       FROM squads s JOIN squad_members m ON m.squad_id = s.id
+       WHERE s.id = ? AND m.steam_id = ?`,
+    )
+    .get(squadId, steamId);
+  if (!squad) throw new NotFoundError("Squad not found");
+  return squad;
+};
+
+export const requireOwnership = (
+  db: Database,
+  squadId: string,
+  steamId: string,
+): void => {
+  const squad = requireMembership(db, squadId, steamId);
+  if (squad.owner_steam_id !== steamId) {
+    throw new ForbiddenError("Only the squad owner can do this");
+  }
+};
+
+/** Returns the squad id, or null when the code matches no usable invite. */
+export const joinSquad = (
+  db: Database,
+  steamId: string,
+  codeHash: string,
+  now: number,
+): string | null =>
+  db.transaction(() => {
+    const invite = db
+      .query<{ squad_id: string }, [string, number]>(
+        `SELECT squad_id FROM squad_invites
+         WHERE code_hash = ? AND expires_at > ? AND (max_uses IS NULL OR uses < max_uses)`,
+      )
+      .get(codeHash, now);
+    if (!invite) return null;
+
+    const alreadyMember = db
+      .query<{ steam_id: string }, [string, string]>(
+        "SELECT steam_id FROM squad_members WHERE squad_id = ? AND steam_id = ?",
+      )
+      .get(invite.squad_id, steamId);
+    if (alreadyMember) return invite.squad_id;
+
+    assertSquadHasRoom(db, invite.squad_id);
+    assertCanJoinAnotherSquad(db, steamId);
+    db.run("UPDATE squad_invites SET uses = uses + 1 WHERE code_hash = ?", [
+      codeHash,
+    ]);
+    insertMember(db, invite.squad_id, steamId, now);
+    return invite.squad_id;
+  })();
+
+/** An owner who leaves hands the squad to the longest-standing member; the last one out deletes it. */
+export const leaveSquad = (db: Database, squadId: string, steamId: string) =>
+  db.transaction(() => {
+    const squad = requireMembership(db, squadId, steamId);
+    db.run("DELETE FROM squad_members WHERE squad_id = ? AND steam_id = ?", [
+      squadId,
+      steamId,
+    ]);
+    if (squad.owner_steam_id !== steamId) return;
+
+    const heir = db
+      .query<{ steam_id: string }, [string]>(
+        "SELECT steam_id FROM squad_members WHERE squad_id = ? ORDER BY joined_at, steam_id LIMIT 1",
+      )
+      .get(squadId);
+    if (heir) {
+      db.run("UPDATE squads SET owner_steam_id = ? WHERE id = ?", [
+        heir.steam_id,
+        squadId,
+      ]);
+    } else {
+      db.run("DELETE FROM squads WHERE id = ?", [squadId]);
+    }
+  })();
+
+export const deleteSquad = (db: Database, squadId: string, steamId: string) =>
+  db.transaction(() => {
+    requireOwnership(db, squadId, steamId);
+    db.run("DELETE FROM squads WHERE id = ?", [squadId]);
+  })();
+
+export const kickMember = (
+  db: Database,
+  squadId: string,
+  ownerSteamId: string,
+  memberSteamId: string,
+) =>
+  db.transaction(() => {
+    requireOwnership(db, squadId, ownerSteamId);
+    if (memberSteamId === ownerSteamId) {
+      throw new ValidationError("Leave the squad instead of kicking yourself");
+    }
+    const { changes } = db.run(
+      "DELETE FROM squad_members WHERE squad_id = ? AND steam_id = ?",
+      [squadId, memberSteamId],
+    );
+    if (changes === 0) throw new NotFoundError("Member not found");
+    // A kicked member may still hold a live code, so the owner re-invites with fresh ones
+    db.run("DELETE FROM squad_invites WHERE squad_id = ?", [squadId]);
+  })();
+
+export const setSharesSkins = (
+  db: Database,
+  squadId: string,
+  steamId: string,
+  sharesSkins: boolean,
+): void => {
+  requireMembership(db, squadId, steamId);
+  db.run(
+    "UPDATE squad_members SET shares_skins = ? WHERE squad_id = ? AND steam_id = ?",
+    [sharesSkins ? 1 : 0, squadId, steamId],
+  );
+};
+
+/**
+ * The only path to another user's loadout and last-seen time: both are returned
+ * solely for members who share skins in a squad the caller also belongs to, and
+ * for the caller themself. Display names are shown for every member so squads stay identifiable.
+ */
+export const listSquads = (
+  db: Database,
+  steamId: string,
+  onlySquadId: string | null = null,
+): Squad[] => {
+  const params = { steamId, squadId: onlySquadId };
+  const squads = db
+    .query<SquadRow, typeof params>(
+      `SELECT s.id, s.name, s.owner_steam_id, s.expires_at, s.created_at
+       FROM squads s JOIN squad_members me ON me.squad_id = s.id AND me.steam_id = $steamId
+       WHERE $squadId IS NULL OR s.id = $squadId
+       ORDER BY s.created_at, s.id`,
+    )
+    .all(params);
+  const members = Map.groupBy(
+    db
+      .query<MemberRow, typeof params>(
+        `SELECT m.squad_id, m.steam_id, m.shares_skins, m.joined_at, u.last_seen_at, u.display_name
+         FROM squad_members me JOIN squad_members m ON m.squad_id = me.squad_id
+         JOIN users u ON u.steam_id = m.steam_id
+         WHERE me.steam_id = $steamId AND ($squadId IS NULL OR me.squad_id = $squadId)
+         ORDER BY m.joined_at, m.steam_id`,
+      )
+      .all(params),
+    (member) => member.squad_id,
+  );
+  const loadouts = new Map<string, OwnLoadout>(
+    db
+      .query<SharedLoadoutRow, typeof params>(
+        `SELECT m.squad_id, m.steam_id, l.loadout, l.revision, l.updated_at
+         FROM squad_members me
+         JOIN squad_members m ON m.squad_id = me.squad_id AND m.shares_skins = 1
+         JOIN loadouts l ON l.steam_id = m.steam_id
+         WHERE me.steam_id = $steamId AND ($squadId IS NULL OR me.squad_id = $squadId)`,
+      )
+      .all(params)
+      .map((row) => [`${row.squad_id}:${row.steam_id}`, toOwnLoadout(row)]),
+  );
+
+  return squads.map((squad) => ({
+    id: squad.id,
+    name: squad.name,
+    ownerSteamId: squad.owner_steam_id,
+    expiresAt: squad.expires_at === null ? null : toIso(squad.expires_at),
+    createdAt: toIso(squad.created_at),
+    members: (members.get(squad.id) ?? []).map(
+      (member): SquadMember => ({
+        steamId: member.steam_id,
+        sharesSkins: member.shares_skins === 1,
+        joinedAt: toIso(member.joined_at),
+        loadout: loadouts.get(`${squad.id}:${member.steam_id}`) ?? null,
+        lastSeenAt:
+          member.last_seen_at !== null &&
+          (member.shares_skins === 1 || member.steam_id === steamId)
+            ? toIso(member.last_seen_at)
+            : null,
+        displayName: member.display_name,
+      }),
+    ),
+  }));
+};
+
+export const getSquad = (
+  db: Database,
+  steamId: string,
+  squadId: string,
+): Squad => {
+  const [squad] = listSquads(db, steamId, squadId);
+  if (!squad) throw new NotFoundError("Squad not found");
+  return squad;
+};

@@ -1,0 +1,78 @@
+import { Database } from "bun:sqlite";
+import { afterEach, expect, it } from "bun:test";
+import { mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { migrate, openDatabase } from "./database";
+
+const dir = join(tmpdir(), `sync-server-${crypto.randomUUID()}`);
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+it("applies migrations once, across reopen and repeated runs", () => {
+  const path = join(dir, "nested", "sync.db");
+  openDatabase(path).close();
+
+  const db = openDatabase(path);
+  migrate(db);
+  const versions = db
+    .query<{ version: number }, []>("SELECT version FROM schema_migrations")
+    .all();
+  const foreignKeys = db
+    .query<{ foreign_keys: number }, []>("PRAGMA foreign_keys")
+    .get();
+  db.close();
+
+  expect(versions).toEqual([
+    { version: 1 },
+    { version: 2 },
+    { version: 3 },
+    { version: 4 },
+  ]);
+  expect(foreignKeys?.foreign_keys).toBe(1);
+});
+
+it("adds last_seen_at to users of a database created before it", () => {
+  const path = join(dir, "legacy.db");
+  mkdirSync(dir, { recursive: true });
+  const legacy = new Database(path, { create: true, strict: true });
+  migrate(legacy);
+  legacy.run("DELETE FROM schema_migrations WHERE version >= 3");
+  legacy.run("ALTER TABLE users DROP COLUMN display_name");
+  legacy.run("ALTER TABLE users DROP COLUMN last_seen_at");
+  legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
+  legacy.close();
+
+  const db = openDatabase(path);
+  const user = db
+    .query<{ last_seen_at: number | null }, []>(
+      "SELECT last_seen_at FROM users WHERE steam_id = '1'",
+    )
+    .get();
+  db.close();
+
+  expect(user).toEqual({ last_seen_at: null });
+});
+
+it("adds display_name to users of a database created before it", () => {
+  const path = join(dir, "legacy.db");
+  mkdirSync(dir, { recursive: true });
+  const legacy = new Database(path, { create: true, strict: true });
+  migrate(legacy);
+  legacy.run("DELETE FROM schema_migrations WHERE version = 4");
+  legacy.run("ALTER TABLE users DROP COLUMN display_name");
+  legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
+  legacy.close();
+
+  const db = openDatabase(path);
+  const user = db
+    .query<{ display_name: string | null }, []>(
+      "SELECT display_name FROM users WHERE steam_id = '1'",
+    )
+    .get();
+  db.close();
+
+  expect(user).toEqual({ display_name: null });
+});
