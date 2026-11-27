@@ -62,7 +62,9 @@ Everyone signs in with Steam. The mode decides what a signed-in account may do.
 
 Use `strict` for a private group of friends. Use `closed` when you create the squads and friends join by invite. Use `open` only if you accept strangers using your server.
 
-Limits in code: 20 members per squad and 20 squads per account.
+Limits in code: 20 members per squad, 8 squads per account, 10 live invites per squad and 12 KB per shared loadout. Together they keep the squad list the app downloads under its 4 MB response limit. A loadout stored under an earlier, larger limit is served as no loadout until its owner publishes again.
+
+When the owner of a squad leaves, the longest-standing member who may create squads becomes the owner: in `closed` mode, only an account in `ALLOWED_STEAM_IDS`. If no remaining member qualifies, the squad is deleted.
 
 ### Find a SteamID64
 
@@ -80,7 +82,7 @@ sync.example.com {
 }
 ```
 
-For nginx, terminate TLS as usual and forward to the container with the client address appended:
+For nginx, terminate TLS as usual and forward to the container with the client address appended. `deploy.example/nginx.conf` also turns the access log off for `/join/` and `/auth/`:
 
 ```nginx
 location / {
@@ -101,7 +103,7 @@ location / {
 
 Public:
 
-- `GET /health`: returns `{"status":"ok"}`.
+- `GET /health`: returns `{"status":"ok"}`, or `{"status":"degraded"}` with status 503 when the database stops taking writes, for example on a full or read-only disk. The write check runs at most every 30 seconds. While degraded, reads keep working.
 - `GET /info`: returns `{"app":"deadlock-mod-manager-sync","protocol":1}`. The app uses it to check an address.
 - `GET /join/<code>`: invite landing page that opens the app. It does not reveal whether an invite exists.
 - `/auth/*`: Steam sign-in (`POST /auth/login/start`, `GET /auth/steam/begin`, `GET /auth/steam/callback`, `POST /auth/login/exchange`, `POST /auth/logout`).
@@ -139,7 +141,9 @@ Database migrations run at startup and are never rewritten. The volume is kept. 
 
 - Sign-in uses Steam OpenID. The server never sees a Steam password, and it has no passwords of its own.
 - Sessions use opaque random tokens, stored only as hashes. Tokens last 30 days and renew when used. An account keeps at most 10.
-- Invite codes are random and stored as hashes. Failed joins and failed sign-ins are rate limited.
+- Invite codes are random and stored as hashes. Failed joins and failed sign-ins are rate limited. A sign-in link with an unknown state is not counted as a failure, because any page can send a visitor's browser to it.
+- Sign-in limits are per client address; an IPv6 client counts as its whole `/64`. One address can have at most 10 sign-ins in progress, and the server at most 10,000.
+- The example nginx config does not log `/join/` and `/auth/` requests, whose paths and query strings carry invite codes and Steam sign-in data.
 - You, the operator, can see Steam IDs, display names, which squads exist and who is in them, each member's active skins (catalog mod ids), when they were last seen, and whether they are in game and in which game phase and hero.
 - You never see mod files, file paths or the player's Steam credentials.
 - Use `ACCESS_MODE=strict` for a private group.

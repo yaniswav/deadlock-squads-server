@@ -1,10 +1,12 @@
 import type { Database } from "bun:sqlite";
+import { tolerateWriteFailure } from "./database";
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 const LOGIN_TTL_MS = 10 * MINUTE_MS;
 const LOGIN_CODE_TTL_MS = MINUTE_MS;
 const MAX_PENDING_LOGINS = 10_000;
+const MAX_PENDING_LOGINS_PER_CLIENT = 10;
 const TOKEN_TTL_MS = 30 * DAY_MS;
 const TOKEN_REFRESH_INTERVAL_MS = DAY_MS;
 const MAX_TOKENS_PER_STEAM_ID = 10;
@@ -14,11 +16,12 @@ interface RedeemedLogin {
   steam_id: string;
 }
 
-/** Returns false once the server-wide cap on sign-ins in progress is reached. */
+/** Returns false once the server-wide or the client's cap on sign-ins in progress is reached. */
 export const insertPendingLogin = (
   db: Database,
   state: string,
   challenge: string,
+  clientKey: string,
   now: number,
 ): boolean =>
   db.transaction(() => {
@@ -29,10 +32,21 @@ export const insertPendingLogin = (
           "SELECT COUNT(*) AS count FROM pending_logins",
         )
         .get()?.count ?? 0;
-    if (pending >= MAX_PENDING_LOGINS) return false;
+    const pendingForClient =
+      db
+        .query<{ count: number }, [string]>(
+          "SELECT COUNT(*) AS count FROM pending_logins WHERE client_key = ?",
+        )
+        .get(clientKey)?.count ?? 0;
+    if (
+      pending >= MAX_PENDING_LOGINS ||
+      pendingForClient >= MAX_PENDING_LOGINS_PER_CLIENT
+    ) {
+      return false;
+    }
     db.run(
-      "INSERT INTO pending_logins (state, challenge, expires_at) VALUES (?, ?, ?)",
-      [state, challenge, now + LOGIN_TTL_MS],
+      "INSERT INTO pending_logins (state, client_key, challenge, expires_at) VALUES (?, ?, ?, ?)",
+      [state, clientKey, challenge, now + LOGIN_TTL_MS],
     );
     return true;
   })();
@@ -113,9 +127,13 @@ export const touchToken = (
     .get(tokenHash, now);
   if (!token) return null;
   if (now - token.last_used_at >= TOKEN_REFRESH_INTERVAL_MS) {
-    db.run(
-      "UPDATE tokens SET last_used_at = ?, expires_at = ? WHERE token_hash = ?",
-      [now, now + TOKEN_TTL_MS, tokenHash],
+    tolerateWriteFailure(
+      () =>
+        db.run(
+          "UPDATE tokens SET last_used_at = ?, expires_at = ? WHERE token_hash = ?",
+          [now, now + TOKEN_TTL_MS, tokenHash],
+        ),
+      now,
     );
   }
   return token.steam_id;

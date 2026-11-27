@@ -18,7 +18,7 @@ import {
   touchToken,
 } from "../db/logins";
 import { RateLimitError } from "../errors";
-import { type AppEnv, parseJsonBody } from "../http";
+import { type AppEnv, parseJsonBody, rateLimitAddress } from "../http";
 import { logger } from "../logger";
 import { generateToken, hashSecret } from "../secrets";
 import {
@@ -104,13 +104,16 @@ export const createAuthRoutes = ({
 }: AuthRouteOptions) => {
   const loginStarts = createAttemptLimiter(MAX_LOGIN_STARTS, LIMIT_WINDOW_MS);
   const failedLogins = createAttemptLimiter(MAX_FAILED_LOGINS, LIMIT_WINDOW_MS);
-  const clientKeys = (c: Context) => [`ip:${resolveClientIp(c)}`];
+  const clientKey = (c: Context) =>
+    `ip:${rateLimitAddress(resolveClientIp(c))}`;
+  const clientKeys = (c: Context) => [clientKey(c)];
 
   return new Hono<AppEnv>()
     .use(pageSecurityHeaders)
     .post("/login/start", async (c) => {
       const now = clock();
-      const keys = clientKeys(c);
+      const key = clientKey(c);
+      const keys = [key];
       if (loginStarts.isBlocked(keys, now)) {
         throw new RateLimitError("Too many sign-in attempts, try again later");
       }
@@ -118,7 +121,7 @@ export const createAuthRoutes = ({
 
       const { challenge } = await parseJsonBody(c, startLoginInputSchema);
       const state = generateToken();
-      if (!insertPendingLogin(db, state, challenge, now)) {
+      if (!insertPendingLogin(db, state, challenge, key, now)) {
         throw new RateLimitError(
           "Too many sign-ins in progress, try again later",
         );
@@ -143,8 +146,8 @@ export const createAuthRoutes = ({
 
       const query = c.req.query();
       const state = syncGeneratedTokenSchema.safeParse(query.state);
+      // Any page can send a visitor's browser here with a made-up state, so it is no failure of theirs
       if (!state.success || !isAwaitingSteam(db, state.data, now)) {
-        failedLogins.record(keys, now);
         return signInErrorPage(c, 400, LINK_EXPIRED);
       }
 

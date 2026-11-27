@@ -7,10 +7,12 @@ RUN apt-get -y update && \
     rm -rf /var/lib/apt/lists/*
 
 ARG NODE_VERSION=24.22.1
-RUN curl -L https://raw.githubusercontent.com/tj/n/master/bin/n -o n && \
+ARG N_VERSION=v12.0.0
+ARG N_SHA256=237cd162702378f121786691965575098b40e11f80425c81b27c64ca662ae813
+RUN curl -fsSL https://raw.githubusercontent.com/tj/n/${N_VERSION}/bin/n -o n && \
+    echo "${N_SHA256}  n" | sha256sum -c - && \
     bash n $NODE_VERSION && \
     rm n && \
-    npm install -g n && \
     corepack enable && \
     corepack prepare pnpm@11.18.0 --activate
 

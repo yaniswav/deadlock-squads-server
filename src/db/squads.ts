@@ -53,6 +53,7 @@ interface NewInvite {
 }
 
 const SEEN_WRITE_INTERVAL_MS = 30_000;
+const MAX_LIVE_INVITES_PER_SQUAD = 10;
 const IN_GAME_TTL_MS = 3 * 60 * 1000;
 
 const toIso = (timestamp: number) => new Date(timestamp).toISOString();
@@ -166,13 +167,10 @@ export const touchUser = (db: Database, steamId: string, now: number): void => {
   );
 };
 
-/** Expired squads are treated as gone, so they are purged before any squad access. */
+/** Expired squads are treated as gone, so they are purged before any squad access. Used-up invites are deleted on their last use. */
 export const deleteExpired = (db: Database, now: number): void => {
   db.run("DELETE FROM squads WHERE expires_at <= ?", [now]);
-  db.run(
-    "DELETE FROM squad_invites WHERE expires_at <= ? OR uses >= max_uses",
-    [now],
-  );
+  db.run("DELETE FROM squad_invites WHERE expires_at <= ?", [now]);
 };
 
 /** Counts expired squads until `deleteExpired` runs, so callers purge first. */
@@ -227,6 +225,16 @@ export const insertInvite = (
   invite: NewInvite,
   now: number,
 ): void => {
+  const live = db
+    .query<{ count: number }, [string, number]>(
+      "SELECT COUNT(*) AS count FROM squad_invites WHERE squad_id = ? AND expires_at > ?",
+    )
+    .get(squadId, now);
+  if ((live?.count ?? 0) >= MAX_LIVE_INVITES_PER_SQUAD) {
+    throw new LimitReachedError(
+      `A squad can have at most ${MAX_LIVE_INVITES_PER_SQUAD} live invites`,
+    );
+  }
   db.run(
     "INSERT INTO squad_invites (code_hash, squad_id, expires_at, max_uses, created_at) VALUES (?, ?, ?, ?, ?)",
     [invite.codeHash, squadId, invite.expiresAt, invite.maxUses, now],
@@ -307,12 +315,24 @@ export const joinSquad = (
     db.run("UPDATE squad_invites SET uses = uses + 1 WHERE code_hash = ?", [
       codeHash,
     ]);
+    db.run(
+      "DELETE FROM squad_invites WHERE code_hash = ? AND uses >= max_uses",
+      [codeHash],
+    );
     insertMember(db, invite.squad_id, steamId, now);
     return invite.squad_id;
   })();
 
-/** An owner who leaves hands the squad to the longest-standing member; the last one out deletes it. */
-export const leaveSquad = (db: Database, squadId: string, steamId: string) =>
+/**
+ * An owner who leaves hands the squad to the longest-standing member who `canOwn`;
+ * without one, or when the last member leaves, the squad is deleted.
+ */
+export const leaveSquad = (
+  db: Database,
+  squadId: string,
+  steamId: string,
+  canOwn: (steamId: string) => boolean,
+) =>
   db.transaction(() => {
     const squad = requireMembership(db, squadId, steamId);
     db.run("DELETE FROM squad_members WHERE squad_id = ? AND steam_id = ?", [
@@ -323,9 +343,10 @@ export const leaveSquad = (db: Database, squadId: string, steamId: string) =>
 
     const heir = db
       .query<{ steam_id: string }, [string]>(
-        "SELECT steam_id FROM squad_members WHERE squad_id = ? ORDER BY joined_at, steam_id LIMIT 1",
+        "SELECT steam_id FROM squad_members WHERE squad_id = ? ORDER BY joined_at, steam_id",
       )
-      .get(squadId);
+      .all(squadId)
+      .find((member) => canOwn(member.steam_id));
     if (heir) {
       db.run("UPDATE squads SET owner_steam_id = ? WHERE id = ?", [
         heir.steam_id,
@@ -424,7 +445,7 @@ export const listSquads = (
       .all(params),
     (member) => member.squad_id,
   );
-  const loadouts = new Map<string, OwnLoadout>(
+  const loadouts = new Map<string, OwnLoadout | null>(
     db
       .query<SharedLoadoutRow, typeof params>(
         `SELECT m.squad_id, m.steam_id, l.loadout, l.revision, l.updated_at

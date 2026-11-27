@@ -4,6 +4,7 @@ import { parseEnv } from "./env";
 import { createClientIpResolver } from "./http";
 import { logger } from "./logger";
 import { createTokenResolver } from "./routes/auth";
+import { stopServer } from "./shutdown";
 import { verifyWithSteam } from "./steam-openid";
 
 const env = parseEnv(process.env);
@@ -34,12 +35,14 @@ logger
   })
   .info("Sync server started");
 
-const shutdown = (signal: string) => {
+// Docker sends SIGKILL 10 seconds after SIGTERM, so the database must close before that
+const SHUTDOWN_TIMEOUT_MS = 8_000;
+
+const shutdown = async (signal: string) => {
   logger.withMetadata({ signal }).info("Shutting down sync server");
-  server.stop();
-  db.close();
+  await stopServer(server, db, SHUTDOWN_TIMEOUT_MS);
   process.exit(0);
 };
 
-process.on("SIGTERM", () => shutdown("SIGTERM"));
-process.on("SIGINT", () => shutdown("SIGINT"));
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+process.once("SIGINT", () => shutdown("SIGINT"));

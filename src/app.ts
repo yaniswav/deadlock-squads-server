@@ -14,6 +14,7 @@ import {
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
+import { canWrite, tolerateWriteFailure } from "./db/database";
 import {
   belongsToSquad,
   deleteExpired,
@@ -33,6 +34,7 @@ import type { OpenIdFields } from "./steam-openid";
 /** Leaves room for the JSON envelope around a loadout at its byte cap. */
 const MAX_REQUEST_BYTES = 2 * MAX_LOADOUT_BYTES;
 const MAX_AUTH_REQUEST_BYTES = 4 * 1024;
+const WRITE_PROBE_INTERVAL_MS = 30_000;
 const JOIN_SQUAD_PATH = "/v1/squads/join";
 const SERVER_INFO: SyncServerInfo = {
   app: SYNC_SERVER_APP,
@@ -88,9 +90,18 @@ export const createApp = ({
 }: AppOptions) => {
   const isFullyAdmitted = (steamId: string) =>
     accessMode === "open" || allowedSteamIds.has(steamId);
+  let writeProbe = { checkedAt: Number.NEGATIVE_INFINITY, writable: true };
 
   return new Hono<AppEnv>()
-    .get("/health", (c) => c.json({ status: "ok" }))
+    .get("/health", (c) => {
+      const now = clock();
+      if (now - writeProbe.checkedAt >= WRITE_PROBE_INTERVAL_MS) {
+        writeProbe = { checkedAt: now, writable: canWrite(db, now) };
+      }
+      return writeProbe.writable
+        ? c.json({ status: "ok" })
+        : c.json({ status: "degraded" }, 503);
+    })
     .get("/info", (c) => {
       c.header("Cache-Control", "public, max-age=60");
       return c.json(SERVER_INFO);
@@ -115,7 +126,7 @@ export const createApp = ({
         const steamId = await resolveSteamId(c);
         if (steamId === null) throw new UnauthorizedError();
         const now = clock();
-        deleteExpired(db, now);
+        tolerateWriteFailure(() => deleteExpired(db, now), now);
         const isJoin =
           c.req.method === "POST" && c.req.path === JOIN_SQUAD_PATH;
         if (!isFullyAdmitted(steamId)) {
@@ -130,8 +141,10 @@ export const createApp = ({
             );
           }
         }
-        ensureUser(db, steamId, now);
-        touchUser(db, steamId, now);
+        tolerateWriteFailure(() => {
+          ensureUser(db, steamId, now);
+          touchUser(db, steamId, now);
+        }, now);
         c.set("steamId", steamId);
         await next();
       },

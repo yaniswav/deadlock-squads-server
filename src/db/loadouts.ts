@@ -5,6 +5,7 @@ import {
   loadoutSchema,
   type OwnLoadout,
 } from "@deadlock-mods/shared";
+import { logger } from "../logger";
 
 export interface LoadoutRow {
   loadout: string;
@@ -12,11 +13,33 @@ export interface LoadoutRow {
   updated_at: number;
 }
 
-export const toOwnLoadout = (row: LoadoutRow): OwnLoadout => ({
+let invalidLoadoutLogged = false;
+
+const parseStoredLoadout = (stored: string): Loadout | null => {
+  try {
+    const parsed = loadoutSchema.safeParse(JSON.parse(stored));
+    if (parsed.success) return parsed.data;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  if (!invalidLoadoutLogged) {
+    invalidLoadoutLogged = true;
+    logger.warn("Serving a stored loadout that fails the schema as none");
+  }
+  return null;
+};
+
+export const ownLoadout = (row: LoadoutRow, loadout: Loadout): OwnLoadout => ({
   revision: row.revision,
   updatedAt: new Date(row.updated_at).toISOString(),
-  loadout: loadoutSchema.parse(JSON.parse(row.loadout)),
+  loadout,
 });
+
+/** Null when the stored loadout no longer passes the schema, such as one published under a larger cap. */
+export const toOwnLoadout = (row: LoadoutRow): OwnLoadout | null => {
+  const loadout = parseStoredLoadout(row.loadout);
+  return loadout && ownLoadout(row, loadout);
+};
 
 export const findLoadout = (db: Database, steamId: string): LoadoutRow | null =>
   db

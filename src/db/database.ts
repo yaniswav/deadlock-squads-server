@@ -1,6 +1,7 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { logger } from "../logger";
 
 /** Append-only: a shipped migration never changes, its index + 1 is its version. */
 const migrations: readonly string[] = [
@@ -70,6 +71,28 @@ const migrations: readonly string[] = [
   "ALTER TABLE users ADD COLUMN activity TEXT;",
   "ALTER TABLE users ADD COLUMN mains TEXT;",
   "ALTER TABLE users ADD COLUMN main_priorities TEXT;",
+  // Sign-ins in progress are short-lived, so recreating their table only restarts those
+  `
+  CREATE INDEX IF NOT EXISTS squad_invites_expires_at ON squad_invites(expires_at);
+  DELETE FROM squad_invites WHERE uses >= max_uses;
+
+  DROP TABLE IF EXISTS pending_logins;
+  CREATE TABLE pending_logins (
+    state TEXT PRIMARY KEY,
+    client_key TEXT NOT NULL,
+    challenge TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    steam_id TEXT,
+    code_hash TEXT UNIQUE,
+    CHECK ((steam_id IS NULL) = (code_hash IS NULL))
+  ) STRICT;
+  CREATE INDEX pending_logins_client_key ON pending_logins(client_key);
+
+  CREATE TABLE IF NOT EXISTS write_probe (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    written_at INTEGER NOT NULL
+  ) STRICT;
+  `,
 ];
 
 export const migrate = (db: Database): void => {
@@ -93,6 +116,40 @@ export const migrate = (db: Database): void => {
       );
     }
   })();
+};
+
+const WRITE_FAILURE_WARNING_INTERVAL_MS = 60_000;
+let lastWriteFailureWarningAt = Number.NEGATIVE_INFINITY;
+
+/** Runs a write the request can do without, so a full or read-only disk leaves reads working. */
+export const tolerateWriteFailure = (write: () => void, now: number): void => {
+  try {
+    write();
+  } catch (error) {
+    if (!(error instanceof SQLiteError)) throw error;
+    if (now - lastWriteFailureWarningAt < WRITE_FAILURE_WARNING_INTERVAL_MS) {
+      return;
+    }
+    lastWriteFailureWarningAt = now;
+    logger
+      .withError(error)
+      .warn("Skipped a database write, serving reads only");
+  }
+};
+
+/** False when the database takes no writes, such as on a full or read-only disk. SQLite skips an unchanged row, so `now` must differ between probes. */
+export const canWrite = (db: Database, now: number): boolean => {
+  try {
+    db.run(
+      "INSERT INTO write_probe (id, written_at) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET written_at = ?1",
+      [now],
+    );
+    return true;
+  } catch (error) {
+    if (!(error instanceof SQLiteError)) throw error;
+    logger.withError(error).warn("Database write probe failed");
+    return false;
+  }
 };
 
 export const openDatabase = (path: string): Database => {

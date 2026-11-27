@@ -147,6 +147,7 @@ const setup = (
     (await request("GET", "/v1/squads", { token })).status;
 
   return {
+    db,
     request,
     start,
     assertion,
@@ -340,6 +341,15 @@ describe("tokens", () => {
     expect(await squadsStatus(token)).toBe(401);
   });
 
+  it("keeps serving reads when the database takes no writes, a token renewal included", async () => {
+    const { db, signIn, squadsStatus, advance } = setup();
+    const { token } = await signIn();
+
+    advance(DAY_MS);
+    db.run("PRAGMA query_only = ON");
+    expect(await squadsStatus(token)).toBe(200);
+  });
+
   it("keeps the ten newest tokens per account and revokes one on logout", async () => {
     const { signIn, squadsStatus, request } = setup();
     const tokens: string[] = [];
@@ -359,32 +369,65 @@ describe("tokens", () => {
 
 describe("rate limits", () => {
   it("limits sign-in starts per client, taken from the rightmost X-Forwarded-For entry", async () => {
-    const { request } = setup();
+    const { request, signIn } = setup();
     const startFrom = (forwardedFor: string) =>
       request("POST", "/auth/login/start", {
         body: { challenge: challengeOf(SECRET) },
         forwardedFor,
       });
 
-    for (let attempt = 0; attempt < 30; attempt++) {
-      const res = await startFrom(`198.51.100.${attempt}, 203.0.113.1`);
-      expect(res.status).toBe(200);
+    for (let login = 0; login < 30; login++) {
+      await signIn();
     }
-    expect((await startFrom("198.51.100.99, 203.0.113.1")).status).toBe(429);
-    expect((await startFrom("203.0.113.1, 203.0.113.2")).status).toBe(200);
+    expect((await startFrom("198.51.100.99, 203.0.113.10")).status).toBe(429);
+    expect((await startFrom("203.0.113.10, 203.0.113.2")).status).toBe(200);
   });
 
-  it("blocks a client after repeated failed callbacks and exchanges, consuming nothing", async () => {
+  it("caps sign-ins in progress per client, an IPv6 client being its /64", async () => {
+    const { request, advance } = setup();
+    const startFrom = async (address: string) =>
+      (
+        await request("POST", "/auth/login/start", {
+          body: { challenge: challengeOf(SECRET) },
+          forwardedFor: `198.51.100.7, ${address}`,
+        })
+      ).status;
+
+    for (let login = 0; login < 10; login++) {
+      expect(await startFrom(`2001:db8:1:2::${login}`)).toBe(200);
+    }
+    expect(await startFrom("2001:db8:1:2:ffff:ffff:ffff:ffff")).toBe(429);
+    expect(await startFrom("2001:db8:1:3::1")).toBe(200);
+    for (let login = 0; login < 11; login++) {
+      expect(await startFrom(`::ffff:198.51.100.${login}`)).toBe(200);
+    }
+
+    advance(10 * MINUTE_MS);
+    expect(await startFrom("2001:db8:1:2::1")).toBe(200);
+  });
+
+  it("blocks a client after repeated failed callbacks and exchanges, consuming nothing, but not for unknown sign-ins", async () => {
     const { start, assertion, callback, codeFor, exchange } = setup();
     const code = await codeFor();
     const state = await start();
     const unknownState = "u".repeat(43);
     const guesser = "198.51.100.7, 203.0.113.66";
+    const forgedEndpoint = {
+      "openid.op_endpoint": "https://evil.example/openid/login",
+    };
 
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 10; attempt++) {
       const page = await callback(
         unknownState,
         assertion(unknownState, ALICE),
+        guesser,
+      );
+      expect(page.status).toBe(400);
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const page = await callback(
+        state,
+        assertion(state, ALICE, forgedEndpoint),
         guesser,
       );
       expect(page.status).toBe(400);

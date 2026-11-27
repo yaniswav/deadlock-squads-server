@@ -34,8 +34,23 @@ it("applies migrations once, across reopen and repeated runs", () => {
     { version: 6 },
     { version: 7 },
     { version: 8 },
+    { version: 9 },
   ]);
   expect(foreignKeys?.foreign_keys).toBe(1);
+});
+
+it("purges expired invites through an index", () => {
+  const db = openDatabase(":memory:");
+  const plan = db
+    .query<{ detail: string }, [number]>(
+      "EXPLAIN QUERY PLAN DELETE FROM squad_invites WHERE expires_at <= ?",
+    )
+    .all(0);
+  db.close();
+
+  expect(plan.map((step) => step.detail).join("\n")).toContain(
+    "INDEX squad_invites_expires_at",
+  );
 });
 
 it("adds last_seen_at to users of a database created before it", () => {
@@ -163,7 +178,7 @@ it("adds main_priorities to users of a database created before it", () => {
   mkdirSync(dir, { recursive: true });
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
-  legacy.run("DELETE FROM schema_migrations WHERE version = 8");
+  legacy.run("DELETE FROM schema_migrations WHERE version >= 8");
   legacy.run("ALTER TABLE users DROP COLUMN main_priorities");
   legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
   legacy.close();

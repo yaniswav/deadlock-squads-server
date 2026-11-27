@@ -6,12 +6,15 @@ import {
   createSquadResponseSchema,
   type GameActivity,
   type JoinSquadInput,
+  type Loadout,
   type LoadoutHero,
+  type LoadoutMod,
   type PublishLoadoutInput,
   type UpdateProfileInput,
   type UpdateStatusInput,
   type UpdateSquadMembershipInput,
   MAX_LOADOUT_BYTES,
+  MAX_MAIN_HEROES,
   MAX_SQUAD_MEMBERS,
   MAX_SQUADS_PER_USER,
   ownLoadoutSchema,
@@ -129,11 +132,63 @@ const hazeSkin: LoadoutHero[] = [
   { heroKey: "haze", mods: [{ remoteId: "1", submissionType: "mod" }] },
 ];
 
+/** MAX_RESPONSE_BYTES in apps/desktop/src-tauri/src/commands/sync.rs. */
+const DESKTOP_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+/** JSON escapes it as six bytes, the most one character of a capped string can cost. */
+const CONTROL_CHAR = "\u0001";
+
+const loadoutBytes = (loadout: Loadout) =>
+  new TextEncoder().encode(JSON.stringify(loadout)).length;
+
+/** A valid loadout of exactly MAX_LOADOUT_BYTES. */
+const largestLoadout = (): Loadout => {
+  const mods: LoadoutMod[] = [];
+  const loadout: Loadout = {
+    version: "1",
+    heroes: [{ heroKey: "haze", mods }],
+  };
+  while (loadoutBytes(loadout) < MAX_LOADOUT_BYTES) {
+    mods.push({
+      remoteId: String(mods.length).padStart(32, "0"),
+      submissionType: "mod",
+      selectedFiles: Array.from({ length: 20 }, (_, file) =>
+        String(file).padEnd(255, "x"),
+      ),
+    });
+  }
+  while (loadoutBytes(loadout) > MAX_LOADOUT_BYTES) {
+    const over = loadoutBytes(loadout) - MAX_LOADOUT_BYTES;
+    const files = mods.at(-1)?.selectedFiles;
+    const last = files?.pop();
+    if (last === undefined) mods.pop();
+    else if (last.length > over) files?.push(last.slice(0, -over));
+  }
+  return loadout;
+};
+
 describe("admission", () => {
   it("serves health without identity and rejects other requests without one", async () => {
     const { app } = setup();
     expect((await app.request("/health")).status).toBe(200);
     expect((await app.request("/v1/squads")).status).toBe(401);
+  });
+
+  it("reports degraded health with 503 once a write probe fails, probing at most every 30 seconds", async () => {
+    const { app, db, advance } = setup();
+    expect(await (await app.request("/health")).json()).toEqual({
+      status: "ok",
+    });
+
+    db.run("PRAGMA query_only = ON");
+    expect((await app.request("/health")).status).toBe(200);
+    advance(30_000);
+    const degraded = await app.request("/health");
+    expect(degraded.status).toBe(503);
+    expect(await degraded.json()).toEqual({ status: "degraded" });
+
+    db.run("PRAGMA query_only = OFF");
+    advance(30_000);
+    expect((await app.request("/health")).status).toBe(200);
   });
 
   it("identifies itself on /info to anyone, exposing nothing else", async () => {
@@ -311,6 +366,31 @@ describe("loadout access", () => {
     );
   });
 
+  it("in closed mode hands ownership only to a listed member, deleting the squad when none is left", async () => {
+    const { advance, createSquad, createInvite, join, squadsOf, call } =
+      setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await join(UNLISTED, invite.code);
+    advance(1);
+    await join(BOB, invite.code);
+
+    await call(ALICE, "POST", `/v1/squads/${squad.id}/leave`);
+    expect((await squadsOf(UNLISTED))[0]?.ownerSteamId).toBe(BOB);
+    expect(
+      (
+        await call(UNLISTED, "POST", `/v1/squads/${squad.id}/invites`, {
+          expiresInHours: 1,
+          maxUses: null,
+        })
+      ).status,
+    ).toBe(403);
+
+    const code = await createInvite(BOB, squad.id, 1, null);
+    await call(BOB, "POST", `/v1/squads/${squad.id}/leave`);
+    expect((await call(UNLISTED, "GET", "/v1/squads")).status).toBe(403);
+    expect((await join(CAROL, code)).status).toBe(404);
+  });
+
   it("lets only the owner delete a squad", async () => {
     const { createSquad, join, squadsOf, call } = setup();
     const { squad, invite } = await createSquad(ALICE);
@@ -371,6 +451,28 @@ describe("invites", () => {
     expect(member.status).toBe(403);
   });
 
+  it("caps the live invites of a squad, counting neither expired nor used-up ones", async () => {
+    const { advance, createSquad, createInvite, join, call } = setup();
+    const { squad } = await createSquad(ALICE);
+    const oneUse = await createInvite(ALICE, squad.id, 1, 1);
+    for (let invite = 2; invite < 10; invite++) {
+      await createInvite(ALICE, squad.id, 2, null);
+    }
+    const createOneMore = () =>
+      call(ALICE, "POST", `/v1/squads/${squad.id}/invites`, {
+        expiresInHours: 2,
+        maxUses: null,
+      });
+    expect((await createOneMore()).status).toBe(409);
+
+    expect((await join(BOB, oneUse)).status).toBe(200);
+    expect((await createOneMore()).status).toBe(201);
+    expect((await createOneMore()).status).toBe(409);
+
+    advance(2 * HOUR_MS);
+    expect((await createOneMore()).status).toBe(201);
+  });
+
   it("blocks code guessing per Steam account until the window passes", async () => {
     const { advance, createSquad, join } = setup();
     const { invite } = await createSquad(ALICE);
@@ -422,6 +524,60 @@ describe("caps", () => {
     expect((await create("x".repeat(41))).status).toBe(400);
   });
 
+  it("fits the squad list within the desktop's response cap by the caps alone", () => {
+    expect(
+      MAX_SQUADS_PER_USER * MAX_SQUAD_MEMBERS * MAX_LOADOUT_BYTES,
+    ).toBeLessThan(DESKTOP_MAX_RESPONSE_BYTES);
+  });
+
+  it("fits the squad list within the desktop's response cap with every squad full and padded", async () => {
+    const { call, join, publish } = setup("open");
+    const [caller = ALICE, ...others] = Array.from(
+      { length: MAX_SQUAD_MEMBERS },
+      (_, member) => steamId(200 + member),
+    );
+    const mains = Array.from({ length: MAX_MAIN_HEROES }, (_, hero) =>
+      String(hero).padEnd(64, CONTROL_CHAR),
+    );
+    const mainPriorities: Record<string, "top"> = {};
+    for (const hero of mains) mainPriorities[hero] = "top";
+    const heroes = largestLoadout().heroes;
+
+    for (const member of [caller, ...others]) {
+      expect((await publish(member, heroes)).status).toBe(200);
+      const profile = await call(member, "PUT", "/v1/me", {
+        displayName: CONTROL_CHAR.repeat(32),
+        mains,
+        mainPriorities,
+      });
+      expect(profile.status).toBe(204);
+      const status = await call(member, "PUT", "/v1/me/status", {
+        inGame: true,
+        activity: { phase: "match", heroKey: CONTROL_CHAR.repeat(64) },
+      });
+      expect(status.status).toBe(204);
+    }
+    for (let squad = 0; squad < MAX_SQUADS_PER_USER; squad++) {
+      const res = await call(caller, "POST", "/v1/squads", {
+        name: CONTROL_CHAR.repeat(40),
+        durationHours: null,
+      });
+      const { invite } = createSquadResponseSchema.parse(await res.json());
+      for (const member of others) {
+        expect((await join(member, invite.code)).status).toBe(200);
+      }
+    }
+
+    const body = await (await call(caller, "GET", "/v1/squads")).text();
+    const squads = squadsResponseSchema.parse(JSON.parse(body));
+    const members = squads.flatMap((squad) => squad.members);
+    expect(members).toHaveLength(MAX_SQUADS_PER_USER * MAX_SQUAD_MEMBERS);
+    expect(members.filter((member) => member.loadout === null)).toEqual([]);
+    expect(new TextEncoder().encode(body).length).toBeLessThan(
+      DESKTOP_MAX_RESPONSE_BYTES,
+    );
+  });
+
   it("rejects request bodies over the size limit", async () => {
     const { app } = setup();
     const res = await app.request("/v1/loadout", {
@@ -450,6 +606,24 @@ describe("own loadout", () => {
     );
     expect(own.revision).toBe(3);
     expect(own.loadout.heroes).toEqual([]);
+  });
+
+  it("serves a stored loadout the schema now rejects as none, keeping the rest of the squad", async () => {
+    const { db, call, createSquad, join, squadsOf, publish } = setup();
+    const { invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await publish(ALICE, hazeSkin);
+    await publish(BOB, hazeSkin);
+    db.run("UPDATE loadouts SET loadout = ? WHERE steam_id = ?", [
+      JSON.stringify({ version: "1", heroes: [{ heroKey: "", mods: [] }] }),
+      BOB,
+    ]);
+
+    const [squad] = await squadsOf(ALICE);
+    expect(
+      squad?.members.map((member) => member.loadout?.loadout ?? null),
+    ).toEqual([{ version: "1", heroes: hazeSkin }, null]);
+    expect((await call(BOB, "GET", "/v1/loadout")).status).toBe(404);
   });
 });
 

@@ -121,7 +121,7 @@ export const createSquadRoutes = (
       return c.json(invite.response, 201);
     })
     .post("/:id/leave", (c) => {
-      leaveSquad(db, c.req.param("id"), c.get("steamId"));
+      leaveSquad(db, c.req.param("id"), c.get("steamId"), canCreateSquads);
       return c.body(null, 204);
     })
     .delete("/:id", (c) => {
