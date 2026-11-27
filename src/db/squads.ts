@@ -10,6 +10,7 @@ import {
   type GameActivity,
   gameActivitySchema,
   mainHeroesSchema,
+  mainPrioritiesSchema,
   type OwnLoadout,
   type Squad,
   type SquadMember,
@@ -37,6 +38,7 @@ interface MemberRow {
   in_game_at: number | null;
   activity: string | null;
   mains: string | null;
+  main_priorities: string | null;
 }
 
 interface SharedLoadoutRow extends LoadoutRow {
@@ -66,11 +68,47 @@ export const ensureUser = (
   );
 };
 
-/** Fields left out of the input are untouched; an empty `mains` list clears them. */
+const parseMains = (stored: string | null): string[] | null => {
+  if (stored === null) return null;
+  try {
+    const parsed = mainHeroesSchema.safeParse(JSON.parse(stored));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+};
+
+type MainPriorities = NonNullable<SquadMember["mainPriorities"]>;
+
+const parsePriorities = (stored: string | null): MainPriorities => {
+  if (stored === null) return {};
+  try {
+    const parsed = mainPrioritiesSchema.safeParse(JSON.parse(stored));
+    return parsed.success ? parsed.data : {};
+  } catch {
+    return {};
+  }
+};
+
+/** A tier only exists for a hero that is one of the mains. */
+const keepMains = (
+  priorities: MainPriorities,
+  mains: string[] | null,
+): MainPriorities | null => {
+  const kept = Object.entries(priorities).filter(([hero]) =>
+    mains?.includes(hero),
+  );
+  return kept.length > 0 ? Object.fromEntries(kept) : null;
+};
+
+/**
+ * Fields left out of the input are untouched; an empty `mains` list or `mainPriorities` object clears them.
+ * Priorities are kept only for heroes in the resulting mains.
+ */
 export const updateProfile = (
   db: Database,
   steamId: string,
-  { displayName, mains }: UpdateProfileInput,
+  { displayName, mains, mainPriorities }: UpdateProfileInput,
 ): void =>
   db.transaction(() => {
     if (displayName !== undefined) {
@@ -79,13 +117,32 @@ export const updateProfile = (
         steamId,
       ]);
     }
+    if (mains === undefined && mainPriorities === undefined) return;
+
+    const stored = db
+      .query<
+        { mains: string | null; main_priorities: string | null },
+        [string]
+      >("SELECT mains, main_priorities FROM users WHERE steam_id = ?")
+      .get(steamId);
+    const nextMains =
+      mains === undefined
+        ? parseMains(stored?.mains ?? null)
+        : [...new Set(mains)];
     if (mains !== undefined) {
-      const unique = [...new Set(mains)];
       db.run("UPDATE users SET mains = ? WHERE steam_id = ?", [
-        unique.length > 0 ? JSON.stringify(unique) : null,
+        nextMains && nextMains.length > 0 ? JSON.stringify(nextMains) : null,
         steamId,
       ]);
     }
+    const priorities = keepMains(
+      mainPriorities ?? parsePriorities(stored?.main_priorities ?? null),
+      nextMains,
+    );
+    db.run("UPDATE users SET main_priorities = ? WHERE steam_id = ?", [
+      priorities && JSON.stringify(priorities),
+      steamId,
+    ]);
   })();
 
 export const setInGame = (
@@ -340,16 +397,6 @@ const parseActivity = (stored: string | null): GameActivity | null => {
   }
 };
 
-const parseMains = (stored: string | null): string[] | null => {
-  if (stored === null) return null;
-  try {
-    const parsed = mainHeroesSchema.safeParse(JSON.parse(stored));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-};
-
 export const listSquads = (
   db: Database,
   steamId: string,
@@ -368,7 +415,7 @@ export const listSquads = (
   const members = Map.groupBy(
     db
       .query<MemberRow, typeof params>(
-        `SELECT m.squad_id, m.steam_id, m.shares_skins, m.joined_at, u.last_seen_at, u.display_name, u.in_game_at, u.activity, u.mains
+        `SELECT m.squad_id, m.steam_id, m.shares_skins, m.joined_at, u.last_seen_at, u.display_name, u.in_game_at, u.activity, u.mains, u.main_priorities
          FROM squad_members me JOIN squad_members m ON m.squad_id = me.squad_id
          JOIN users u ON u.steam_id = m.steam_id
          WHERE me.steam_id = $steamId AND ($squadId IS NULL OR me.squad_id = $squadId)
@@ -399,6 +446,7 @@ export const listSquads = (
     members: (members.get(squad.id) ?? []).map((member): SquadMember => {
       const visible = member.shares_skins === 1 || member.steam_id === steamId;
       const inGame = visible ? isInGame(member, now) : null;
+      const mains = parseMains(member.mains);
       return {
         steamId: member.steam_id,
         sharesSkins: member.shares_skins === 1,
@@ -410,7 +458,11 @@ export const listSquads = (
             ? toIso(member.last_seen_at)
             : null,
         displayName: member.display_name,
-        mains: parseMains(member.mains),
+        mains,
+        mainPriorities: keepMains(
+          parsePriorities(member.main_priorities),
+          mains,
+        ),
         inGame,
         activity: inGame ? parseActivity(member.activity) : null,
       };
