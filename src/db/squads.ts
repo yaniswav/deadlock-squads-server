@@ -9,9 +9,11 @@ import {
   MAX_SQUADS_PER_USER,
   type GameActivity,
   gameActivitySchema,
+  mainHeroesSchema,
   type OwnLoadout,
   type Squad,
   type SquadMember,
+  type UpdateProfileInput,
   type UpdateStatusInput,
 } from "@deadlock-mods/shared";
 import { LimitReachedError } from "../errors";
@@ -34,6 +36,7 @@ interface MemberRow {
   display_name: string | null;
   in_game_at: number | null;
   activity: string | null;
+  mains: string | null;
 }
 
 interface SharedLoadoutRow extends LoadoutRow {
@@ -63,16 +66,27 @@ export const ensureUser = (
   );
 };
 
-export const setDisplayName = (
+/** Fields left out of the input are untouched; an empty `mains` list clears them. */
+export const updateProfile = (
   db: Database,
   steamId: string,
-  displayName: string,
-): void => {
-  db.run("UPDATE users SET display_name = ? WHERE steam_id = ?", [
-    displayName,
-    steamId,
-  ]);
-};
+  { displayName, mains }: UpdateProfileInput,
+): void =>
+  db.transaction(() => {
+    if (displayName !== undefined) {
+      db.run("UPDATE users SET display_name = ? WHERE steam_id = ?", [
+        displayName,
+        steamId,
+      ]);
+    }
+    if (mains !== undefined) {
+      const unique = [...new Set(mains)];
+      db.run("UPDATE users SET mains = ? WHERE steam_id = ?", [
+        unique.length > 0 ? JSON.stringify(unique) : null,
+        steamId,
+      ]);
+    }
+  })();
 
 export const setInGame = (
   db: Database,
@@ -308,7 +322,7 @@ export const setSharesSkins = (
  * The only path to another user's loadout and last-seen time: both are returned
  * solely for members who share skins in a squad the caller also belongs to, and
  * for the caller themself, as is the in-game status, which goes stale on its own
- * when the manager stops reporting. Display names are shown for every member so squads stay identifiable.
+ * when the manager stops reporting. Display names and mains are shown for every member so squads stay identifiable.
  */
 const isInGame = (member: MemberRow, now: number): boolean =>
   member.in_game_at !== null &&
@@ -320,6 +334,16 @@ const parseActivity = (stored: string | null): GameActivity | null => {
   if (stored === null) return null;
   try {
     const parsed = gameActivitySchema.safeParse(JSON.parse(stored));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+};
+
+const parseMains = (stored: string | null): string[] | null => {
+  if (stored === null) return null;
+  try {
+    const parsed = mainHeroesSchema.safeParse(JSON.parse(stored));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
@@ -344,7 +368,7 @@ export const listSquads = (
   const members = Map.groupBy(
     db
       .query<MemberRow, typeof params>(
-        `SELECT m.squad_id, m.steam_id, m.shares_skins, m.joined_at, u.last_seen_at, u.display_name, u.in_game_at, u.activity
+        `SELECT m.squad_id, m.steam_id, m.shares_skins, m.joined_at, u.last_seen_at, u.display_name, u.in_game_at, u.activity, u.mains
          FROM squad_members me JOIN squad_members m ON m.squad_id = me.squad_id
          JOIN users u ON u.steam_id = m.steam_id
          WHERE me.steam_id = $steamId AND ($squadId IS NULL OR me.squad_id = $squadId)
@@ -386,6 +410,7 @@ export const listSquads = (
             ? toIso(member.last_seen_at)
             : null,
         displayName: member.display_name,
+        mains: parseMains(member.mains),
         inGame,
         activity: inGame ? parseActivity(member.activity) : null,
       };

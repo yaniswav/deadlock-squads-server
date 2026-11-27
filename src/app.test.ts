@@ -604,6 +604,132 @@ describe("display names", () => {
   });
 });
 
+const profileOf = async (
+  squadsOf: ReturnType<typeof setup>["squadsOf"],
+  viewer: string,
+  member: string,
+) => {
+  const found = (await squadsOf(viewer))[0]?.members.find(
+    (candidate) => candidate.steamId === member,
+  );
+  return { displayName: found?.displayName, mains: found?.mains };
+};
+
+const update = (
+  call: ReturnType<typeof setup>["call"],
+  caller: string,
+  input: UpdateProfileInput,
+) => call(caller, "PUT", "/v1/me", input);
+
+describe("mains", () => {
+  it("updates only the fields sent", async () => {
+    const { call, createSquad, join, squadsOf } = setup();
+    const { invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    const profile = () => profileOf(squadsOf, ALICE, BOB);
+
+    expect(await profile()).toEqual({ displayName: null, mains: null });
+
+    expect((await update(call, BOB, { displayName: "Bob" })).status).toBe(204);
+    expect(await profile()).toEqual({ displayName: "Bob", mains: null });
+
+    expect(
+      (await update(call, BOB, { mains: ["haze", "abrams"] })).status,
+    ).toBe(204);
+    expect(await profile()).toEqual({
+      displayName: "Bob",
+      mains: ["haze", "abrams"],
+    });
+
+    expect((await update(call, BOB, { displayName: "Robert" })).status).toBe(
+      204,
+    );
+    expect(await profile()).toEqual({
+      displayName: "Robert",
+      mains: ["haze", "abrams"],
+    });
+
+    expect(
+      (await update(call, BOB, { displayName: "Bobby", mains: ["lash"] }))
+        .status,
+    ).toBe(204);
+    expect(await profile()).toEqual({ displayName: "Bobby", mains: ["lash"] });
+  });
+
+  it("trims and dedupes keeping the first occurrence, and an empty list clears them", async () => {
+    const { call, createSquad, join, squadsOf } = setup();
+    const { invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+
+    await update(call, BOB, { mains: ["haze", " abrams ", "haze", "abrams"] });
+    expect((await profileOf(squadsOf, ALICE, BOB)).mains).toEqual([
+      "haze",
+      "abrams",
+    ]);
+
+    await update(call, BOB, { displayName: "Bob", mains: [] });
+    expect(await profileOf(squadsOf, ALICE, BOB)).toEqual({
+      displayName: "Bob",
+      mains: null,
+    });
+  });
+
+  it("rejects more than 12 heroes, blank keys and a request with neither field", async () => {
+    const { call, createSquad, join, squadsOf } = setup();
+    const { invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await update(call, BOB, { mains: ["haze"] });
+
+    const twelve = Array.from({ length: 12 }, (_, index) => `hero_${index}`);
+    expect(
+      (await update(call, BOB, { mains: [...twelve, "extra"] })).status,
+    ).toBe(400);
+    expect((await update(call, BOB, { mains: [" "] })).status).toBe(400);
+    expect((await update(call, BOB, {})).status).toBe(400);
+    expect((await profileOf(squadsOf, ALICE, BOB)).mains).toEqual(["haze"]);
+
+    expect((await update(call, BOB, { mains: twelve })).status).toBe(204);
+    expect((await profileOf(squadsOf, ALICE, BOB)).mains).toEqual(twelve);
+  });
+
+  it("shows mains to every member, sharing skins or not, and on join", async () => {
+    const { call, createSquad, join, squadsOf } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await join(CAROL, invite.code);
+    await call(BOB, "PATCH", `/v1/squads/${squad.id}/me`, {
+      sharesSkins: false,
+    });
+    await update(call, BOB, { mains: ["haze"] });
+
+    expect((await profileOf(squadsOf, ALICE, BOB)).mains).toEqual(["haze"]);
+    expect((await profileOf(squadsOf, CAROL, BOB)).mains).toEqual(["haze"]);
+
+    const joined = await join(ALICE, invite.code);
+    expect(
+      squadSchema
+        .parse(await joined.json())
+        .members.find((member) => member.steamId === BOB)?.mains,
+    ).toEqual(["haze"]);
+  });
+
+  it("reads malformed stored mains as null", async () => {
+    const { db, call, createSquad, join, squadsOf } = setup();
+    const { invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await update(call, BOB, { displayName: "Bob" });
+
+    const tooMany = JSON.stringify(Array.from({ length: 13 }, () => "haze"));
+    for (const stored of ["not json", '{"a":1}', "[1]", '[""]', tooMany]) {
+      db.run("UPDATE users SET mains = ? WHERE steam_id = ?", [stored, BOB]);
+      expect(await profileOf(squadsOf, ALICE, BOB)).toEqual({
+        displayName: "Bob",
+        mains: null,
+      });
+    }
+  });
+});
+
 const reportInGame = (
   call: ReturnType<typeof setup>["call"],
   caller: string,

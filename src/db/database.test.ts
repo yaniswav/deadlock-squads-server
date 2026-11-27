@@ -32,6 +32,7 @@ it("applies migrations once, across reopen and repeated runs", () => {
     { version: 4 },
     { version: 5 },
     { version: 6 },
+    { version: 7 },
   ]);
   expect(foreignKeys?.foreign_keys).toBe(1);
 });
@@ -42,6 +43,7 @@ it("adds last_seen_at to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 3");
+  legacy.run("ALTER TABLE users DROP COLUMN mains");
   legacy.run("ALTER TABLE users DROP COLUMN activity");
   legacy.run("ALTER TABLE users DROP COLUMN in_game_at");
   legacy.run("ALTER TABLE users DROP COLUMN display_name");
@@ -66,6 +68,7 @@ it("adds display_name to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 4");
+  legacy.run("ALTER TABLE users DROP COLUMN mains");
   legacy.run("ALTER TABLE users DROP COLUMN activity");
   legacy.run("ALTER TABLE users DROP COLUMN in_game_at");
   legacy.run("ALTER TABLE users DROP COLUMN display_name");
@@ -89,6 +92,7 @@ it("adds in_game_at to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 5");
+  legacy.run("ALTER TABLE users DROP COLUMN mains");
   legacy.run("ALTER TABLE users DROP COLUMN activity");
   legacy.run("ALTER TABLE users DROP COLUMN in_game_at");
   legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
@@ -110,7 +114,8 @@ it("adds activity to users of a database created before it", () => {
   mkdirSync(dir, { recursive: true });
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
-  legacy.run("DELETE FROM schema_migrations WHERE version = 6");
+  legacy.run("DELETE FROM schema_migrations WHERE version >= 6");
+  legacy.run("ALTER TABLE users DROP COLUMN mains");
   legacy.run("ALTER TABLE users DROP COLUMN activity");
   legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
   legacy.close();
@@ -124,4 +129,25 @@ it("adds activity to users of a database created before it", () => {
   db.close();
 
   expect(user).toEqual({ activity: null });
+});
+
+it("adds mains to users of a database created before it", () => {
+  const path = join(dir, "legacy.db");
+  mkdirSync(dir, { recursive: true });
+  const legacy = new Database(path, { create: true, strict: true });
+  migrate(legacy);
+  legacy.run("DELETE FROM schema_migrations WHERE version = 7");
+  legacy.run("ALTER TABLE users DROP COLUMN mains");
+  legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
+  legacy.close();
+
+  const db = openDatabase(path);
+  const user = db
+    .query<{ mains: string | null }, []>(
+      "SELECT mains FROM users WHERE steam_id = '1'",
+    )
+    .get();
+  db.close();
+
+  expect(user).toEqual({ mains: null });
 });
