@@ -31,6 +31,7 @@ it("applies migrations once, across reopen and repeated runs", () => {
     { version: 3 },
     { version: 4 },
     { version: 5 },
+    { version: 6 },
   ]);
   expect(foreignKeys?.foreign_keys).toBe(1);
 });
@@ -41,6 +42,7 @@ it("adds last_seen_at to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 3");
+  legacy.run("ALTER TABLE users DROP COLUMN activity");
   legacy.run("ALTER TABLE users DROP COLUMN in_game_at");
   legacy.run("ALTER TABLE users DROP COLUMN display_name");
   legacy.run("ALTER TABLE users DROP COLUMN last_seen_at");
@@ -64,6 +66,7 @@ it("adds display_name to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 4");
+  legacy.run("ALTER TABLE users DROP COLUMN activity");
   legacy.run("ALTER TABLE users DROP COLUMN in_game_at");
   legacy.run("ALTER TABLE users DROP COLUMN display_name");
   legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
@@ -85,7 +88,8 @@ it("adds in_game_at to users of a database created before it", () => {
   mkdirSync(dir, { recursive: true });
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
-  legacy.run("DELETE FROM schema_migrations WHERE version = 5");
+  legacy.run("DELETE FROM schema_migrations WHERE version >= 5");
+  legacy.run("ALTER TABLE users DROP COLUMN activity");
   legacy.run("ALTER TABLE users DROP COLUMN in_game_at");
   legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
   legacy.close();
@@ -99,4 +103,25 @@ it("adds in_game_at to users of a database created before it", () => {
   db.close();
 
   expect(user).toEqual({ in_game_at: null });
+});
+
+it("adds activity to users of a database created before it", () => {
+  const path = join(dir, "legacy.db");
+  mkdirSync(dir, { recursive: true });
+  const legacy = new Database(path, { create: true, strict: true });
+  migrate(legacy);
+  legacy.run("DELETE FROM schema_migrations WHERE version = 6");
+  legacy.run("ALTER TABLE users DROP COLUMN activity");
+  legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
+  legacy.close();
+
+  const db = openDatabase(path);
+  const user = db
+    .query<{ activity: string | null }, []>(
+      "SELECT activity FROM users WHERE steam_id = '1'",
+    )
+    .get();
+  db.close();
+
+  expect(user).toEqual({ activity: null });
 });

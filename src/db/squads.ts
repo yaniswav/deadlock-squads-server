@@ -7,9 +7,12 @@ import {
 import {
   MAX_SQUAD_MEMBERS,
   MAX_SQUADS_PER_USER,
+  type GameActivity,
+  gameActivitySchema,
   type OwnLoadout,
   type Squad,
   type SquadMember,
+  type UpdateStatusInput,
 } from "@deadlock-mods/shared";
 import { LimitReachedError } from "../errors";
 import { type LoadoutRow, toOwnLoadout } from "./loadouts";
@@ -30,6 +33,7 @@ interface MemberRow {
   last_seen_at: number | null;
   display_name: string | null;
   in_game_at: number | null;
+  activity: string | null;
 }
 
 interface SharedLoadoutRow extends LoadoutRow {
@@ -73,11 +77,12 @@ export const setDisplayName = (
 export const setInGame = (
   db: Database,
   steamId: string,
-  inGame: boolean,
+  { inGame, activity }: UpdateStatusInput,
   now: number,
 ): void => {
-  db.run("UPDATE users SET in_game_at = ? WHERE steam_id = ?", [
+  db.run("UPDATE users SET in_game_at = ?, activity = ? WHERE steam_id = ?", [
     inGame ? now : null,
+    inGame && activity ? JSON.stringify(activity) : null,
     steamId,
   ]);
 };
@@ -311,6 +316,16 @@ const isInGame = (member: MemberRow, now: number): boolean =>
   now - member.in_game_at <= IN_GAME_TTL_MS &&
   now - member.last_seen_at <= IN_GAME_TTL_MS;
 
+const parseActivity = (stored: string | null): GameActivity | null => {
+  if (stored === null) return null;
+  try {
+    const parsed = gameActivitySchema.safeParse(JSON.parse(stored));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+};
+
 export const listSquads = (
   db: Database,
   steamId: string,
@@ -329,7 +344,7 @@ export const listSquads = (
   const members = Map.groupBy(
     db
       .query<MemberRow, typeof params>(
-        `SELECT m.squad_id, m.steam_id, m.shares_skins, m.joined_at, u.last_seen_at, u.display_name, u.in_game_at
+        `SELECT m.squad_id, m.steam_id, m.shares_skins, m.joined_at, u.last_seen_at, u.display_name, u.in_game_at, u.activity
          FROM squad_members me JOIN squad_members m ON m.squad_id = me.squad_id
          JOIN users u ON u.steam_id = m.steam_id
          WHERE me.steam_id = $steamId AND ($squadId IS NULL OR me.squad_id = $squadId)
@@ -357,8 +372,10 @@ export const listSquads = (
     ownerSteamId: squad.owner_steam_id,
     expiresAt: squad.expires_at === null ? null : toIso(squad.expires_at),
     createdAt: toIso(squad.created_at),
-    members: (members.get(squad.id) ?? []).map(
-      (member): SquadMember => ({
+    members: (members.get(squad.id) ?? []).map((member): SquadMember => {
+      const visible = member.shares_skins === 1 || member.steam_id === steamId;
+      const inGame = visible ? isInGame(member, now) : null;
+      return {
         steamId: member.steam_id,
         sharesSkins: member.shares_skins === 1,
         joinedAt: toIso(member.joined_at),
@@ -369,12 +386,10 @@ export const listSquads = (
             ? toIso(member.last_seen_at)
             : null,
         displayName: member.display_name,
-        inGame:
-          member.shares_skins === 1 || member.steam_id === steamId
-            ? isInGame(member, now)
-            : null,
-      }),
-    ),
+        inGame,
+        activity: inGame ? parseActivity(member.activity) : null,
+      };
+    }),
   }));
 };
 

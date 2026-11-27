@@ -4,6 +4,7 @@ import {
   type CreateInviteInput,
   type CreateSquadInput,
   createSquadResponseSchema,
+  type GameActivity,
   type JoinSquadInput,
   type LoadoutHero,
   type PublishLoadoutInput,
@@ -607,7 +608,8 @@ const reportInGame = (
   call: ReturnType<typeof setup>["call"],
   caller: string,
   inGame: boolean,
-) => call(caller, "PUT", "/v1/me/status", { inGame });
+  activity?: GameActivity | null,
+) => call(caller, "PUT", "/v1/me/status", { inGame, activity });
 
 const inGameSeenBy = async (
   squadsOf: ReturnType<typeof setup>["squadsOf"],
@@ -617,6 +619,17 @@ const inGameSeenBy = async (
     (await squadsOf(viewer))[0]?.members.map((member) => [
       member.steamId,
       member.inGame,
+    ]) ?? [],
+  );
+
+const activitySeenBy = async (
+  squadsOf: ReturnType<typeof setup>["squadsOf"],
+  viewer: string,
+) =>
+  Object.fromEntries(
+    (await squadsOf(viewer))[0]?.members.map((member) => [
+      member.steamId,
+      member.activity,
     ]) ?? [],
   );
 
@@ -753,6 +766,108 @@ describe("in-game status", () => {
 
     advance(60 * 1000);
     expect((await reportInGame(call, ALICE, false)).status).toBe(204);
+  });
+
+  describe("activity", () => {
+    const inMatch: GameActivity = { phase: "match", heroKey: "hero_haze" };
+    const storedActivity = (db: Database) =>
+      db
+        .query<{ activity: string | null }, [string]>(
+          "SELECT activity FROM users WHERE steam_id = ?",
+        )
+        .get(BOB)?.activity;
+
+    it("is null without a report or without activity, and follows the latest report", async () => {
+      const { db, call, createSquad, join, squadsOf } = setup();
+      const { invite } = await createSquad(ALICE);
+      await join(BOB, invite.code);
+
+      expect((await activitySeenBy(squadsOf, ALICE))[BOB]).toBeNull();
+      expect((await reportInGame(call, BOB, true)).status).toBe(204);
+      expect(storedActivity(db)).toBeNull();
+      expect((await activitySeenBy(squadsOf, ALICE))[BOB]).toBeNull();
+
+      expect((await reportInGame(call, BOB, true, inMatch)).status).toBe(204);
+      expect(await activitySeenBy(squadsOf, ALICE)).toEqual({
+        [ALICE]: null,
+        [BOB]: inMatch,
+      });
+
+      await reportInGame(call, BOB, true, { phase: "menu" });
+      expect((await activitySeenBy(squadsOf, ALICE))[BOB]).toEqual({
+        phase: "menu",
+      });
+      await reportInGame(call, BOB, true, null);
+      expect(storedActivity(db)).toBeNull();
+      expect((await activitySeenBy(squadsOf, ALICE))[BOB]).toBeNull();
+    });
+
+    it("clears activity together with the in-game flag", async () => {
+      const { db, call, createSquad, join, squadsOf } = setup();
+      const { invite } = await createSquad(ALICE);
+      await join(BOB, invite.code);
+      await reportInGame(call, BOB, true, inMatch);
+
+      expect((await reportInGame(call, BOB, false, inMatch)).status).toBe(204);
+      expect(storedActivity(db)).toBeNull();
+      expect((await inGameSeenBy(squadsOf, ALICE))[BOB]).toBe(false);
+      expect((await activitySeenBy(squadsOf, ALICE))[BOB]).toBeNull();
+    });
+
+    it("expires together with the in-game flag", async () => {
+      const { advance, call, createSquad, join, squadsOf } = setup();
+      const { invite } = await createSquad(ALICE);
+      await join(BOB, invite.code);
+      await reportInGame(call, BOB, true, inMatch);
+
+      advance(TTL_MS);
+      expect((await activitySeenBy(squadsOf, ALICE))[BOB]).toEqual(inMatch);
+      advance(1);
+      expect((await inGameSeenBy(squadsOf, ALICE))[BOB]).toBe(false);
+      expect((await activitySeenBy(squadsOf, ALICE))[BOB]).toBeNull();
+    });
+
+    it("hides the activity of members who do not share skins, but not from themselves", async () => {
+      const { call, createSquad, join, squadsOf } = setup();
+      const { squad, invite } = await createSquad(ALICE);
+      await join(BOB, invite.code);
+      await join(CAROL, invite.code);
+      await call(CAROL, "PATCH", `/v1/squads/${squad.id}/me`, {
+        sharesSkins: false,
+      });
+      await reportInGame(call, BOB, true, inMatch);
+      await reportInGame(call, CAROL, true, inMatch);
+
+      expect(await activitySeenBy(squadsOf, ALICE)).toEqual({
+        [ALICE]: null,
+        [BOB]: inMatch,
+        [CAROL]: null,
+      });
+      expect((await activitySeenBy(squadsOf, CAROL))[CAROL]).toEqual(inMatch);
+    });
+
+    it("rejects an unknown phase and reads malformed stored activity as null", async () => {
+      const { app, db, call, createSquad, join, squadsOf } = setup();
+      const { invite } = await createSquad(ALICE);
+      await join(BOB, invite.code);
+
+      const invalid = await app.request("/v1/me/status", {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-steam-id": BOB },
+        body: JSON.stringify({ inGame: true, activity: { phase: "lobby" } }),
+      });
+      expect(invalid.status).toBe(400);
+
+      await reportInGame(call, BOB, true);
+      for (const stored of ["not json", '{"phase":"lobby"}', "[]", "null"]) {
+        db.run("UPDATE users SET activity = ? WHERE steam_id = ?", [
+          stored,
+          BOB,
+        ]);
+        expect((await inGameSeenBy(squadsOf, ALICE))[BOB]).toBe(true);
+        expect((await activitySeenBy(squadsOf, ALICE))[BOB]).toBeNull();
+      }
+    });
   });
 });
 

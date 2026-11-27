@@ -44,8 +44,8 @@ export const createMeRoutes = (db: Database, clock: () => number) => {
       if (statusUpdates.isBlocked(keys, now)) throw new RateLimitError();
       statusUpdates.record(keys, now);
 
-      const { inGame } = await parseJsonBody(c, updateStatusInputSchema);
-      setInGame(db, steamId, inGame, now);
+      const status = await parseJsonBody(c, updateStatusInputSchema);
+      setInGame(db, steamId, status, now);
       return c.body(null, 204);
     });
 };
