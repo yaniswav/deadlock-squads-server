@@ -1,0 +1,18 @@
+# Squads server alone, for a machine that already runs nginx (see examples/nginx.conf).
+# Run from the repository root: docker compose -f examples/compose.nginx.yaml up -d --build
+# It reads .env from the repository root; SYNC_DOMAIN is not used here.
+name: deadlock-squads
+services:
+  sync:
+    build: ..
+    image: deadlock-squads-server
+    restart: unless-stopped
+    mem_limit: 192m
+    env_file: ../.env
+    ports:
+      - "127.0.0.1:3010:3010"
+    volumes:
+      - sync-data:/data
+
+volumes:
+  sync-data:

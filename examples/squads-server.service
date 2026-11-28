@@ -1,0 +1,26 @@
+# systemd unit for running the server with Bun, without Docker.
+# Assumes the repository is at /opt/deadlock-squads-server, owned by the user "squads",
+# and that the settings are in /etc/deadlock-squads-server.env (see docs/HOSTING.md).
+[Unit]
+Description=Deadlock Squads server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=squads
+Group=squads
+WorkingDirectory=/opt/deadlock-squads-server
+EnvironmentFile=/etc/deadlock-squads-server.env
+ExecStart=/usr/local/bin/bun run src/index.ts
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/deadlock-squads-server
+
+[Install]
+WantedBy=multi-user.target

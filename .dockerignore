@@ -1,0 +1,10 @@
+.git
+.github
+node_modules
+data
+docs
+examples
+*.md
+.env
+.env.*
+src/**/*.test.ts

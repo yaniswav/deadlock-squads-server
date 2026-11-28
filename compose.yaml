@@ -1,12 +1,10 @@
-# Sync server plus Caddy, which gets and renews the HTTPS certificate by itself.
-# Copy .env.example to .env in this folder and edit it before starting.
-name: deadlock-sync
+# Squads server plus Caddy, which gets and renews the HTTPS certificate by itself.
+# Copy examples/.env.example to .env next to this file and edit it before starting.
+name: deadlock-squads
 services:
   sync:
-    build:
-      context: ../../..
-      dockerfile: apps/sync-server/Dockerfile
-    image: deadlock-sync
+    build: .
+    image: deadlock-squads-server
     restart: unless-stopped
     environment:
       PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}
@@ -28,7 +26,7 @@ services:
       - "443:443"
       - "443:443/udp"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./examples/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
 

@@ -1,28 +1,9 @@
-FROM oven/bun:1.4.4 AS builder
+FROM oven/bun:1.4.4 AS deps
 
 WORKDIR /usr/src/app
 
-RUN apt-get -y update && \
-    apt-get -y install curl && \
-    rm -rf /var/lib/apt/lists/*
-
-ARG NODE_VERSION=24.22.1
-ARG N_VERSION=v12.0.0
-ARG N_SHA256=237cd162702378f121786691965575098b40e11f80425c81b27c64ca662ae813
-RUN curl -fsSL https://raw.githubusercontent.com/tj/n/${N_VERSION}/bin/n -o n && \
-    echo "${N_SHA256}  n" | sha256sum -c - && \
-    bash n $NODE_VERSION && \
-    rm n && \
-    corepack enable && \
-    corepack prepare pnpm@11.18.0 --activate
-
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.mjs turbo.json ./
-COPY packages ./packages
-COPY tools ./tools
-COPY scripts ./scripts
-COPY apps/sync-server ./apps/sync-server
-
-RUN pnpm install --frozen-lockfile --prod --ignore-scripts --filter @deadlock-mods/sync-server...
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --production --ignore-scripts
 
 FROM oven/bun:1.4.4-slim AS runtime
 
@@ -32,7 +13,9 @@ RUN groupadd -r appuser && useradd -r -g appuser appuser && \
 
 WORKDIR /usr/src/app
 
-COPY --chown=appuser:appuser --from=builder /usr/src/app ./
+COPY --chown=appuser:appuser --from=deps /usr/src/app/node_modules ./node_modules
+COPY --chown=appuser:appuser package.json tsconfig.json ./
+COPY --chown=appuser:appuser src ./src
 
 USER appuser
 
@@ -40,8 +23,6 @@ ENV PORT=3010
 ENV DB_PATH=/data/sync.db
 VOLUME /data
 EXPOSE 3010
-
-WORKDIR /usr/src/app/apps/sync-server
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD bun -e "fetch('http://localhost:' + process.env.PORT + '/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
