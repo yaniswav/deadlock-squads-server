@@ -1,0 +1,165 @@
+import { z } from "zod";
+import { ownLoadoutSchema, steamId64Schema } from "./loadout";
+
+export const MAX_SQUAD_MEMBERS = 20;
+export const MAX_SQUADS_PER_USER = 8;
+export const MAX_SQUAD_NAME_LENGTH = 40;
+export const MAX_SQUAD_DURATION_HOURS = 24 * 365;
+export const MAX_INVITE_EXPIRY_HOURS = 24 * 30;
+export const MIN_INVITE_CODE_LENGTH = 16;
+export const MAX_DISPLAY_NAME_LENGTH = 32;
+
+/** Chosen by the member and never verified: only the Steam ID proves who someone is. */
+export const displayNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_DISPLAY_NAME_LENGTH);
+
+export const MAX_MAIN_HEROES = 12;
+
+/** A hero key as it appears in loadouts; the server does not check it against the hero list. */
+export const heroKeySchema = z.string().trim().min(1).max(64);
+
+/** The heroes a member plays most, chosen by the member; an empty list means no preference. */
+export const mainHeroesSchema = z.array(heroKeySchema).max(MAX_MAIN_HEROES);
+
+export const MAIN_HERO_PRIORITIES = ["high", "top"] as const;
+export const mainHeroPrioritySchema = z.enum(MAIN_HERO_PRIORITIES);
+
+/**
+ * Raises some of the member's mains above the default tier; a main not listed is at the default,
+ * and a hero that is not one of the mains has no tier. Older clients ignore this field.
+ */
+export const mainPrioritiesSchema = z
+  .record(heroKeySchema, mainHeroPrioritySchema)
+  .refine((priorities) => Object.keys(priorities).length <= MAX_MAIN_HEROES, {
+    message: `At most ${MAX_MAIN_HEROES} priorities`,
+  });
+
+/** Send any of `displayName`, `mains`, `mainPriorities`; whatever is absent stays as it is. */
+export const updateProfileInputSchema = z
+  .object({
+    displayName: displayNameSchema.optional(),
+    mains: mainHeroesSchema.optional(),
+    mainPriorities: mainPrioritiesSchema.optional(),
+  })
+  .refine(
+    (input) =>
+      input.displayName !== undefined ||
+      input.mains !== undefined ||
+      input.mainPriorities !== undefined,
+    { message: "Send a display name, mains, priorities, or a combination" },
+  );
+
+export const GAME_ACTIVITY_PHASES = [
+  "menu",
+  "hideout",
+  "queue",
+  "match",
+] as const;
+
+/** What the member is doing in the game; `heroKey` is the game's own hero key, set while in a match. */
+export const gameActivitySchema = z.object({
+  phase: z.enum(GAME_ACTIVITY_PHASES),
+  heroKey: z.string().trim().min(1).max(64).nullable().optional(),
+});
+
+/**
+ * The game process is running on the member's PC; refreshed about once a minute while it is.
+ * `activity` is sent only when the game reports it, otherwise only `inGame`.
+ */
+export const updateStatusInputSchema = z.object({
+  inGame: z.boolean(),
+  activity: gameActivitySchema.nullable().optional(),
+});
+
+export const squadNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_SQUAD_NAME_LENGTH);
+
+/** `durationHours: null` keeps the squad until its owner deletes it. */
+export const createSquadInputSchema = z.object({
+  name: squadNameSchema,
+  durationHours: z
+    .number()
+    .int()
+    .positive()
+    .max(MAX_SQUAD_DURATION_HOURS)
+    .nullable(),
+});
+
+export const joinSquadInputSchema = z.object({
+  code: z.string().trim().min(MIN_INVITE_CODE_LENGTH).max(64),
+});
+
+/** `maxUses: null` lets the invite be used until it expires or the squad is full. */
+export const createInviteInputSchema = z.object({
+  expiresInHours: z.number().int().positive().max(MAX_INVITE_EXPIRY_HOURS),
+  maxUses: z.number().int().positive().max(MAX_SQUAD_MEMBERS).nullable(),
+});
+
+export const updateSquadMembershipInputSchema = z.object({
+  sharesSkins: z.boolean(),
+});
+
+export const squadInviteSchema = z.object({
+  code: z.string(),
+  expiresAt: z.string(),
+  maxUses: z.number().int().nullable(),
+  /** Shareable web link `<server>/join/<code>`; absent from older servers. */
+  link: z.string().optional(),
+});
+
+/**
+ * `loadout` is null when the member does not share skins or has never published.
+ * `lastSeenAt` is null unless the member shares skins or is the caller, and is absent from older servers.
+ */
+export const squadMemberSchema = z.object({
+  steamId: steamId64Schema,
+  sharesSkins: z.boolean(),
+  joinedAt: z.string(),
+  loadout: ownLoadoutSchema.nullable(),
+  lastSeenAt: z.string().nullable().optional(),
+  displayName: z.string().nullable().optional(),
+  /** Shown to every member of the squad, like the display name; absent from older servers. */
+  mains: mainHeroesSchema.nullable().optional(),
+  /** Tiers of the member's mains; absent from older servers, null when none is raised. */
+  mainPriorities: mainPrioritiesSchema.nullable().optional(),
+  /** True while the member's game runs; null unless the member shares skins or is the caller, absent from older servers. */
+  inGame: z.boolean().nullable().optional(),
+  /** Same visibility as `inGame`; null when the game does not report it. */
+  activity: gameActivitySchema.nullable().optional(),
+});
+
+export const squadSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  ownerSteamId: steamId64Schema,
+  expiresAt: z.string().nullable(),
+  createdAt: z.string(),
+  members: z.array(squadMemberSchema),
+});
+
+export const squadsResponseSchema = z.array(squadSchema);
+
+export const createSquadResponseSchema = z.object({
+  squad: squadSchema,
+  invite: squadInviteSchema,
+});
+
+export type CreateSquadInput = z.infer<typeof createSquadInputSchema>;
+export type JoinSquadInput = z.infer<typeof joinSquadInputSchema>;
+export type CreateInviteInput = z.infer<typeof createInviteInputSchema>;
+export type UpdateSquadMembershipInput = z.infer<
+  typeof updateSquadMembershipInputSchema
+>;
+export type UpdateProfileInput = z.infer<typeof updateProfileInputSchema>;
+export type UpdateStatusInput = z.infer<typeof updateStatusInputSchema>;
+export type GameActivity = z.infer<typeof gameActivitySchema>;
+export type SquadInvite = z.infer<typeof squadInviteSchema>;
+export type SquadMember = z.infer<typeof squadMemberSchema>;
+export type Squad = z.infer<typeof squadSchema>;
+export type CreateSquadResponse = z.infer<typeof createSquadResponseSchema>;

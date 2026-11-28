@@ -2,7 +2,7 @@ import {
   SYNC_JOIN_CALLBACK_PATH,
   SYNC_LOGIN_CALLBACK_CODE_PARAM,
   SYNC_LOGIN_CALLBACK_SERVER_PARAM,
-} from "@deadlock-mods/shared";
+} from "../protocol";
 import { Hono } from "hono";
 import { html } from "hono/html";
 import { INVITE_CODE_PATTERN } from "../secrets";

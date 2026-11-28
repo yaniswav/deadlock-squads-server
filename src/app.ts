@@ -1,16 +1,18 @@
 import type { Database } from "bun:sqlite";
 import {
   ForbiddenError,
+  LimitReachedError,
   NotFoundError,
+  RateLimitError,
   UnauthorizedError,
   ValidationError,
-} from "@deadlock-mods/common";
+} from "./errors";
 import {
   MAX_LOADOUT_BYTES,
   SYNC_PROTOCOL_VERSION,
   SYNC_SERVER_APP,
   type SyncServerInfo,
-} from "@deadlock-mods/shared";
+} from "./protocol";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
@@ -21,7 +23,6 @@ import {
   ensureUser,
   touchUser,
 } from "./db/squads";
-import { LimitReachedError, RateLimitError } from "./errors";
 import type { AppEnv } from "./http";
 import { logger } from "./logger";
 import { createAuthRoutes } from "./routes/auth";

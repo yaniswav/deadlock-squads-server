@@ -1,24 +1,27 @@
 {
-  "name": "@deadlock-mods/sync-server",
+  "name": "deadlock-squads-server",
   "version": "0.1.0",
   "private": true,
+  "description": "Self-hostable Squads sync server for Deadlock Mod Manager: friends share which skins they run.",
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
-    "test": "bun test",
-    "check-types": "tsc --noEmit --skipLibCheck",
+    "dev": "bun run --watch src/index.ts",
     "start": "bun run src/index.ts",
-    "dev": "bun run --watch src/index.ts"
+    "test": "bun test",
+    "check-types": "tsc --noEmit",
+    "lint": "oxlint .",
+    "format": "oxfmt . --check",
+    "format:fix": "oxfmt ."
   },
   "dependencies": {
-    "@deadlock-mods/common": "workspace:*",
-    "@deadlock-mods/logging": "workspace:*",
-    "@deadlock-mods/shared": "workspace:*",
     "hono": "^4.13.7",
-    "zod": "catalog:"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@deadlock-mods/typescript-config": "workspace:*",
     "@types/bun": "^1.3.11",
-    "typescript": "catalog:"
+    "oxfmt": "0.50.0",
+    "oxlint": "1.65.0",
+    "typescript": "^7.0.2"
   }
 }

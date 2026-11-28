@@ -3,7 +3,7 @@ import {
   SYNC_LOGIN_CALLBACK_PATH,
   SYNC_LOGIN_CALLBACK_SERVER_PARAM,
   SYNC_LOGIN_CALLBACK_STATE_PARAM,
-} from "@deadlock-mods/shared";
+} from "../protocol";
 import type { Context, MiddlewareHandler } from "hono";
 import { html } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";

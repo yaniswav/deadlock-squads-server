@@ -1,9 +1,10 @@
 import type { Database } from "bun:sqlite";
 import {
   ForbiddenError,
+  LimitReachedError,
   NotFoundError,
   ValidationError,
-} from "@deadlock-mods/common";
+} from "../errors";
 import {
   MAX_SQUAD_MEMBERS,
   MAX_SQUADS_PER_USER,
@@ -16,8 +17,7 @@ import {
   type SquadMember,
   type UpdateProfileInput,
   type UpdateStatusInput,
-} from "@deadlock-mods/shared";
-import { LimitReachedError } from "../errors";
+} from "../protocol";
 import { type LoadoutRow, toOwnLoadout } from "./loadouts";
 
 interface SquadRow {

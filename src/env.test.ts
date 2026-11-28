@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { ConfigurationError } from "@deadlock-mods/common";
+import { ConfigurationError } from "./errors";
 import { parseEnv } from "./env";
 
 const ORIGIN = "https://sync.example.com";

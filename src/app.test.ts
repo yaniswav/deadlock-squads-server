@@ -21,7 +21,7 @@ import {
   squadInviteSchema,
   squadSchema,
   squadsResponseSchema,
-} from "@deadlock-mods/shared";
+} from "./protocol";
 import { createApp } from "./app";
 import { openDatabase } from "./db/database";
 

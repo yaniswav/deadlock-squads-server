@@ -1,5 +1,5 @@
 import { isIPv6 } from "node:net";
-import { ValidationError } from "@deadlock-mods/common";
+import { ValidationError } from "./errors";
 import type { Context } from "hono";
 import { getConnInfo } from "hono/bun";
 import { z } from "zod";

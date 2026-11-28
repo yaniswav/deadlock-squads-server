@@ -1,4 +1,4 @@
-import { ProviderError } from "@deadlock-mods/common";
+import { ProviderError } from "./errors";
 
 const STEAM_OPENID_ENDPOINT = "https://steamcommunity.com/openid/login";
 const OPENID_NS = "http://specs.openid.net/auth/2.0";

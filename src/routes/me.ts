@@ -1,8 +1,5 @@
 import type { Database } from "bun:sqlite";
-import {
-  updateProfileInputSchema,
-  updateStatusInputSchema,
-} from "@deadlock-mods/shared";
+import { updateProfileInputSchema, updateStatusInputSchema } from "../protocol";
 import { Hono } from "hono";
 import { createAttemptLimiter } from "../attempt-limiter";
 import { setInGame, updateProfile } from "../db/squads";

@@ -1,10 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { RuntimeError } from "@deadlock-mods/common";
-import {
-  type Loadout,
-  loadoutSchema,
-  type OwnLoadout,
-} from "@deadlock-mods/shared";
+import { RuntimeError } from "../errors";
+import { type Loadout, loadoutSchema, type OwnLoadout } from "../protocol";
 import { logger } from "../logger";
 
 export interface LoadoutRow {

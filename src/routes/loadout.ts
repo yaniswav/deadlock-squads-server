@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { NotFoundError } from "@deadlock-mods/common";
-import { publishLoadoutInputSchema } from "@deadlock-mods/shared";
+import { NotFoundError } from "../errors";
+import { publishLoadoutInputSchema } from "../protocol";
 import { Hono } from "hono";
 import {
   findLoadout,

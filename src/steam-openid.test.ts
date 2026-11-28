@@ -1,5 +1,5 @@
 import { afterEach, expect, it, mock, spyOn } from "bun:test";
-import { ProviderError } from "@deadlock-mods/common";
+import { ProviderError } from "./errors";
 import { verifyWithSteam } from "./steam-openid";
 
 afterEach(() => {
