@@ -6,7 +6,7 @@ Please report security problems privately, not in a public issue.
 
 Use GitHub's private vulnerability reporting: open the **Security** tab of this repository and choose **Report a vulnerability**.
 
-Include what you found, how to reproduce it, what an attacker could do with it, and the commit or image you tested. You will get an answer within a week. Once a fix is released, the advisory is published, with credit if you want it.
+Include what you found, how to reproduce it, what an attacker could do with it, and the commit or image you tested. The maintainer aims to answer within a week. Once a fix is released, the advisory is published, with credit if you want it.
 
 ## Supported versions
 

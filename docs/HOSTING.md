@@ -356,7 +356,7 @@ The numbers below are measurements on one machine, not guarantees.
 | Memory with two real users (earlier build of the same server code)    | about 50 MiB                  |
 | RSS with 1000 simulated users in a local load test (same earlier build) | 116 MB                        |
 
-A 192 MiB memory limit leaves plenty of room for a group of friends. `examples/compose.nginx.yaml` sets `mem_limit: 192m`; add the same line under `sync` in `compose.yaml` if you want it. The database stays small: a few kilobytes per member.
+A 192 MiB memory limit leaves plenty of room for a group of friends. `examples/compose.nginx.yaml` sets `mem_limit: 192m`; add the same line under `sync` in `compose.yaml` if you want it. The database grows with the number of members; each published skins list is capped at 12 KB.
 
 ### Monitoring
 
@@ -403,7 +403,7 @@ What you, the operator, can see: Steam IDs, display names, which squads exist an
 `open` mode works, but a public server needs more care than a private one. Check these before you announce it:
 
 - [ ] **Deleting one's data.** There is no route yet for a user to delete their account and data. Users can leave squads and sign out, but their Steam ID, display name and last published skins stay in the database. You would have to handle deletion requests by hand in SQLite.
-- [ ] **Rate limits.** Sign-ins, failed joins, profile and status updates are limited (see the README). Squad creation is capped at 8 per account and skin publishing at 12 KB per account, but neither is rate limited over time. Watch your logs and disk.
+- [ ] **Rate limits.** Sign-ins, failed joins, profile and status updates are limited (see the README). An account can be in at most 8 squads and its skins list is capped at 12 KB, but creating squads and publishing skins are not rate limited over time. Watch your logs and disk.
 - [ ] **Display names and squad names.** They are free text (up to 32 and 40 characters). There is no moderation tool; you would act directly in the database.
 - [ ] **Privacy notice.** Tell users what the server stores: Steam ID, display name, squads and memberships, active skins (catalog mod ids and file names), main heroes, last-seen time and in-game status (phase and hero), hashed session tokens. Say who runs the server, where it is hosted, how long you keep data and backups, and how to ask for deletion.
 - [ ] **Backups and monitoring** set up as in [Operations](#6-operations).
