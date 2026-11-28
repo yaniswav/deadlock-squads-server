@@ -255,7 +255,7 @@ When the owner of a squad leaves, the longest-standing member who may create squ
 
 ## 5. Connecting a manager
 
-The reference client is [Deadlock Mod Manager with Squads](https://github.com/yaniswav/deadlock-mod-manager) (fork, `release/custom` branch).
+The reference client is [Deadlock Mod Manager with Squads](https://github.com/yaniswav/deadlock-mod-manager) (fork).
 
 1. Open the manager and go to **Squads**.
 2. Type or paste the server address, `https://sync.example.com`, and click **Continue**. The manager calls `/info` to check that it is a Squads server.

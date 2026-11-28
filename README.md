@@ -154,7 +154,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Reference client
 
-[Deadlock Mod Manager with Squads (fork)](https://github.com/yaniswav/deadlock-mod-manager), `release/custom` branch.
+[Deadlock Mod Manager with Squads (fork)](https://github.com/yaniswav/deadlock-mod-manager).
 
 This project is not affiliated with or endorsed by the Deadlock Mod Manager project or Valve. Deadlock is a trademark of Valve Corporation.
 
