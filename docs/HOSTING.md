@@ -65,7 +65,7 @@ It must print your machine's address before you continue, otherwise Caddy cannot
 ### 2.3 Get the code and configure it
 
 ```sh
-git clone <repository URL> deadlock-squads-server
+git clone https://github.com/yaniswav/deadlock-squads-server deadlock-squads-server
 cd deadlock-squads-server
 cp examples/.env.example .env
 nano .env
@@ -196,7 +196,7 @@ curl -fsSL https://bun.sh/install | sudo env BUN_INSTALL=/usr/local bash -s "bun
 sudo useradd --system --home-dir /var/lib/deadlock-squads-server --create-home --shell /usr/sbin/nologin squads
 
 # The code and its dependencies
-sudo git clone <repository URL> /opt/deadlock-squads-server
+sudo git clone https://github.com/yaniswav/deadlock-squads-server /opt/deadlock-squads-server
 cd /opt/deadlock-squads-server
 sudo bun install --frozen-lockfile --production
 ```

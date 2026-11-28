@@ -40,4 +40,4 @@ AI assistance: used <tool> for <what it helped with>
 
 ## License
 
-By contributing, you agree that your contributions are licensed under GPL-3.0-or-later, like the rest of the project.
+By contributing, you agree that your contributions are licensed under GPL-3.0-only, like the rest of the project.

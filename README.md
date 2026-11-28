@@ -160,6 +160,6 @@ This project is not affiliated with or endorsed by the Deadlock Mod Manager proj
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-only. See [LICENSE](LICENSE).
 
 This server was first written inside a fork of [Deadlock Mod Manager](https://github.com/deadlock-mod-manager/deadlock-mod-manager), which is licensed under GPL-3.0. Its protocol schemas (`src/protocol/`) and error classes (`src/errors.ts`) derive from that project's shared packages.
