@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { ForbiddenError, NotFoundError, RateLimitError } from "../errors";
 import {
+  addSquadPickInputSchema,
   createInviteInputSchema,
   createSquadInputSchema,
   joinSquadInputSchema,
@@ -10,6 +11,7 @@ import {
 import { Hono } from "hono";
 import { createAttemptLimiter } from "../attempt-limiter";
 import {
+  addSquadPick,
   createSquad,
   deleteSquad,
   getSquad,
@@ -18,6 +20,7 @@ import {
   kickMember,
   leaveSquad,
   listSquads,
+  removeSquadPick,
   requireOwnership,
   setSharesSkins,
 } from "../db/squads";
@@ -28,6 +31,8 @@ const HOUR_MS = 60 * 60 * 1000;
 const FIRST_INVITE_EXPIRY_HOURS = 24;
 const MAX_FAILED_JOINS = 10;
 const FAILED_JOIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_PICK_ADDS = 10;
+const PICK_ADD_WINDOW_MS = 10 * 60 * 1000;
 
 const newInvite = (
   publicUrl: string,
@@ -59,6 +64,7 @@ export const createSquadRoutes = (
     MAX_FAILED_JOINS,
     FAILED_JOIN_WINDOW_MS,
   );
+  const pickAdds = createAttemptLimiter(MAX_PICK_ADDS, PICK_ADD_WINDOW_MS);
 
   return new Hono<AppEnv>()
     .get("/", (c) => c.json(listSquads(db, c.get("steamId"), clock())))
@@ -142,6 +148,27 @@ export const createSquadRoutes = (
         updateSquadMembershipInputSchema,
       );
       setSharesSkins(db, c.req.param("id"), c.get("steamId"), sharesSkins);
+      return c.body(null, 204);
+    })
+    .post("/:id/picks", async (c) => {
+      const steamId = c.get("steamId");
+      const now = clock();
+      const keys = [`steam:${steamId}`];
+      if (pickAdds.isBlocked(keys, now)) throw new RateLimitError();
+      pickAdds.record(keys, now);
+
+      const pick = await parseJsonBody(c, addSquadPickInputSchema);
+      const squadId = c.req.param("id");
+      addSquadPick(db, squadId, steamId, pick, now);
+      return c.json(getSquad(db, steamId, squadId, now), 201);
+    })
+    .delete("/:id/picks/:remoteId", (c) => {
+      removeSquadPick(
+        db,
+        c.req.param("id"),
+        c.get("steamId"),
+        c.req.param("remoteId"),
+      );
       return c.body(null, 204);
     });
 };

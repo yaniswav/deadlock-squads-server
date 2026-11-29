@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import {
+  type AddSquadPickInput,
   type CreateInviteInput,
   type CreateSquadInput,
   createSquadResponseSchema,
@@ -15,7 +16,9 @@ import {
   type UpdateSquadMembershipInput,
   MAX_LOADOUT_BYTES,
   MAX_MAIN_HEROES,
+  MAX_PICK_NOTE_LENGTH,
   MAX_SQUAD_MEMBERS,
+  MAX_SQUAD_PICKS,
   MAX_SQUADS_PER_USER,
   ownLoadoutSchema,
   squadInviteSchema,
@@ -31,6 +34,7 @@ const BOB = steamId(2);
 const CAROL = steamId(3);
 const UNLISTED = steamId(99);
 const HOUR_MS = 60 * 60 * 1000;
+const PICK_WINDOW_MS = 10 * 60 * 1000;
 const START = Date.parse("2026-01-01T00:00:00Z");
 
 type RequestBody =
@@ -40,7 +44,8 @@ type RequestBody =
   | UpdateSquadMembershipInput
   | UpdateProfileInput
   | UpdateStatusInput
-  | PublishLoadoutInput;
+  | PublishLoadoutInput
+  | AddSquadPickInput;
 
 const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
   let time = START;
@@ -110,6 +115,13 @@ const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
   const publish = (caller: string, heroes: LoadoutHero[]) =>
     call(caller, "PUT", "/v1/loadout", { loadout: { version: "1", heroes } });
 
+  const addPick = (
+    caller: string,
+    squadId: string,
+    remoteId: string,
+    note: string | null = null,
+  ) => call(caller, "POST", `/v1/squads/${squadId}/picks`, { remoteId, note });
+
   return {
     db,
     app,
@@ -120,6 +132,7 @@ const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
     join,
     squadsOf,
     publish,
+    addPick,
   };
 };
 
@@ -489,6 +502,150 @@ describe("invites", () => {
   });
 });
 
+const picksSeenBy = async (
+  squadsOf: ReturnType<typeof setup>["squadsOf"],
+  viewer: string,
+) => (await squadsOf(viewer))[0]?.picks;
+
+describe("picks", () => {
+  const pickScene = async () => {
+    const scene = setup();
+    const { squad, invite } = await scene.createSquad(ALICE);
+    await scene.join(BOB, invite.code);
+    await scene.join(CAROL, invite.code);
+    return { ...scene, squad, invite };
+  };
+
+  it("shows a member's pick to every member, starting from an empty list", async () => {
+    const { addPick, squadsOf, squad } = await pickScene();
+    expect(await picksSeenBy(squadsOf, ALICE)).toEqual([]);
+
+    const added = await addPick(BOB, squad.id, "snd-42", "  Great on Haze  ");
+    expect(added.status).toBe(201);
+    const expected = [
+      {
+        remoteId: "snd-42",
+        note: "Great on Haze",
+        addedBy: BOB,
+        addedAt: new Date(START).toISOString(),
+      },
+    ];
+    expect(squadSchema.parse(await added.json()).picks).toEqual(expected);
+    for (const viewer of [ALICE, BOB, CAROL]) {
+      expect(await picksSeenBy(squadsOf, viewer)).toEqual(expected);
+    }
+  });
+
+  it("answers 404 to a non-member, for adding and removing", async () => {
+    const { addPick, call, createSquad, db } = setup("open");
+    const { squad } = await createSquad(ALICE);
+    await addPick(ALICE, squad.id, "1");
+
+    expect((await addPick(UNLISTED, squad.id, "2")).status).toBe(404);
+    expect(
+      (await call(UNLISTED, "DELETE", `/v1/squads/${squad.id}/picks/1`)).status,
+    ).toBe(404);
+    expect((await addPick(ALICE, "missing", "2")).status).toBe(404);
+    expect(countRows(db, "squad_picks")).toBe(1);
+  });
+
+  it("rejects an invalid id or a note over the limit", async () => {
+    const { addPick, squad } = await pickScene();
+    expect((await addPick(ALICE, squad.id, "mod-1")).status).toBe(400);
+    expect(
+      (
+        await addPick(
+          ALICE,
+          squad.id,
+          "1",
+          "n".repeat(MAX_PICK_NOTE_LENGTH + 1),
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (await addPick(ALICE, squad.id, "1", "n".repeat(MAX_PICK_NOTE_LENGTH)))
+        .status,
+    ).toBe(201);
+  });
+
+  it("keeps the first add of a duplicate, even at the cap", async () => {
+    const { addPick, advance, squadsOf, squad } = await pickScene();
+    await addPick(ALICE, squad.id, "1", "first");
+    advance(1);
+    expect((await addPick(BOB, squad.id, "1", "second")).status).toBe(201);
+    expect(await picksSeenBy(squadsOf, ALICE)).toEqual([
+      {
+        remoteId: "1",
+        note: "first",
+        addedBy: ALICE,
+        addedAt: new Date(START).toISOString(),
+      },
+    ]);
+
+    for (let pick = 2; pick <= MAX_SQUAD_PICKS; pick++) {
+      if (pick % 10 === 0) advance(PICK_WINDOW_MS);
+      expect((await addPick(ALICE, squad.id, String(pick))).status).toBe(201);
+    }
+    expect((await addPick(BOB, squad.id, "1")).status).toBe(201);
+    expect((await addPick(BOB, squad.id, "999")).status).toBe(409);
+    expect(await picksSeenBy(squadsOf, ALICE)).toHaveLength(MAX_SQUAD_PICKS);
+  });
+
+  it("throttles adds per Steam account until the window passes", async () => {
+    const { addPick, advance, squad } = await pickScene();
+    for (let pick = 1; pick <= 10; pick++) {
+      expect((await addPick(ALICE, squad.id, String(pick))).status).toBe(201);
+    }
+    expect((await addPick(ALICE, squad.id, "11")).status).toBe(429);
+    expect((await addPick(BOB, squad.id, "11")).status).toBe(201);
+
+    advance(PICK_WINDOW_MS);
+    expect((await addPick(ALICE, squad.id, "12")).status).toBe(201);
+  });
+
+  it("lets the adder and the owner remove a pick, and no other member", async () => {
+    const { addPick, call, squadsOf, squad } = await pickScene();
+    await addPick(BOB, squad.id, "1");
+    await addPick(BOB, squad.id, "2");
+    const remove = (caller: string, remoteId: string) =>
+      call(caller, "DELETE", `/v1/squads/${squad.id}/picks/${remoteId}`);
+
+    expect((await remove(CAROL, "1")).status).toBe(403);
+    expect((await remove(BOB, "1")).status).toBe(204);
+    expect((await remove(ALICE, "2")).status).toBe(204);
+    expect((await remove(ALICE, "2")).status).toBe(404);
+    expect(await picksSeenBy(squadsOf, CAROL)).toEqual([]);
+  });
+
+  it("purges a member's picks when they leave or are kicked, and all picks with the squad", async () => {
+    const { addPick, advance, call, createSquad, db, squad } =
+      await pickScene();
+    await addPick(BOB, squad.id, "1");
+    await addPick(CAROL, squad.id, "2");
+    await addPick(ALICE, squad.id, "3");
+    const remaining = () =>
+      db
+        .query<{ remote_id: string }, []>(
+          "SELECT remote_id FROM squad_picks ORDER BY remote_id",
+        )
+        .all()
+        .map((row) => row.remote_id);
+
+    await call(BOB, "POST", `/v1/squads/${squad.id}/leave`);
+    expect(remaining()).toEqual(["2", "3"]);
+    await call(ALICE, "DELETE", `/v1/squads/${squad.id}/members/${CAROL}`);
+    expect(remaining()).toEqual(["3"]);
+    await call(ALICE, "DELETE", `/v1/squads/${squad.id}`);
+    expect(remaining()).toEqual([]);
+
+    const expiring = await createSquad(ALICE, 1);
+    await addPick(ALICE, expiring.squad.id, "4");
+    advance(2 * HOUR_MS);
+    await call(ALICE, "GET", "/v1/squads");
+    expect(remaining()).toEqual([]);
+  });
+});
+
 describe("caps", () => {
   it("caps squad size", async () => {
     const { createSquad, join } = setup();
@@ -531,7 +688,7 @@ describe("caps", () => {
   });
 
   it("fits the squad list within the desktop's response cap with every squad full and padded", async () => {
-    const { call, join, publish } = setup("open");
+    const { advance, call, join, publish, addPick } = setup("open");
     const [caller = ALICE, ...others] = Array.from(
       { length: MAX_SQUAD_MEMBERS },
       (_, member) => steamId(200 + member),
@@ -543,6 +700,28 @@ describe("caps", () => {
     for (const hero of mains) mainPriorities[hero] = "top";
     const heroes = largestLoadout().heroes;
 
+    for (let squad = 0; squad < MAX_SQUADS_PER_USER; squad++) {
+      const res = await call(caller, "POST", "/v1/squads", {
+        name: CONTROL_CHAR.repeat(40),
+        durationHours: null,
+      });
+      const { squad: created, invite } = createSquadResponseSchema.parse(
+        await res.json(),
+      );
+      for (const member of others) {
+        expect((await join(member, invite.code)).status).toBe(200);
+      }
+      for (let pick = 0; pick < MAX_SQUAD_PICKS; pick++) {
+        if (pick % 10 === 0) advance(PICK_WINDOW_MS);
+        const added = await addPick(
+          caller,
+          created.id,
+          `snd-${900_000_000_000 + pick}`,
+          CONTROL_CHAR.repeat(MAX_PICK_NOTE_LENGTH),
+        );
+        expect(added.status).toBe(201);
+      }
+    }
     for (const member of [caller, ...others]) {
       expect((await publish(member, heroes)).status).toBe(200);
       const profile = await call(member, "PUT", "/v1/me", {
@@ -557,22 +736,16 @@ describe("caps", () => {
       });
       expect(status.status).toBe(204);
     }
-    for (let squad = 0; squad < MAX_SQUADS_PER_USER; squad++) {
-      const res = await call(caller, "POST", "/v1/squads", {
-        name: CONTROL_CHAR.repeat(40),
-        durationHours: null,
-      });
-      const { invite } = createSquadResponseSchema.parse(await res.json());
-      for (const member of others) {
-        expect((await join(member, invite.code)).status).toBe(200);
-      }
-    }
 
     const body = await (await call(caller, "GET", "/v1/squads")).text();
     const squads = squadsResponseSchema.parse(JSON.parse(body));
     const members = squads.flatMap((squad) => squad.members);
     expect(members).toHaveLength(MAX_SQUADS_PER_USER * MAX_SQUAD_MEMBERS);
     expect(members.filter((member) => member.loadout === null)).toEqual([]);
+    expect(members.filter((member) => member.inGame !== true)).toEqual([]);
+    expect(squads.flatMap((squad) => squad.picks ?? [])).toHaveLength(
+      MAX_SQUADS_PER_USER * MAX_SQUAD_PICKS,
+    );
     expect(new TextEncoder().encode(body).length).toBeLessThan(
       DESKTOP_MAX_RESPONSE_BYTES,
     );

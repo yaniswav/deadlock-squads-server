@@ -6,7 +6,9 @@ import {
   ValidationError,
 } from "../errors";
 import {
+  type AddSquadPickInput,
   MAX_SQUAD_MEMBERS,
+  MAX_SQUAD_PICKS,
   MAX_SQUADS_PER_USER,
   type GameActivity,
   gameActivitySchema,
@@ -44,6 +46,14 @@ interface MemberRow {
 interface SharedLoadoutRow extends LoadoutRow {
   squad_id: string;
   steam_id: string;
+}
+
+interface PickRow {
+  squad_id: string;
+  remote_id: string;
+  added_by: string;
+  note: string | null;
+  added_at: number;
 }
 
 interface NewInvite {
@@ -383,6 +393,63 @@ export const kickMember = (
     db.run("DELETE FROM squad_invites WHERE squad_id = ?", [squadId]);
   })();
 
+/** Adding a mod already picked keeps the first pick, so it never counts against the cap. */
+export const addSquadPick = (
+  db: Database,
+  squadId: string,
+  steamId: string,
+  { remoteId, note }: AddSquadPickInput,
+  now: number,
+): void =>
+  db.transaction(() => {
+    requireMembership(db, squadId, steamId);
+    const exists = db
+      .query<{ remote_id: string }, [string, string]>(
+        "SELECT remote_id FROM squad_picks WHERE squad_id = ? AND remote_id = ?",
+      )
+      .get(squadId, remoteId);
+    if (exists) return;
+    const row = db
+      .query<{ count: number }, [string]>(
+        "SELECT COUNT(*) AS count FROM squad_picks WHERE squad_id = ?",
+      )
+      .get(squadId);
+    if ((row?.count ?? 0) >= MAX_SQUAD_PICKS) {
+      throw new LimitReachedError(
+        `A squad can have at most ${MAX_SQUAD_PICKS} picks`,
+      );
+    }
+    db.run(
+      "INSERT INTO squad_picks (squad_id, remote_id, added_by, note, added_at) VALUES (?, ?, ?, ?, ?)",
+      [squadId, remoteId, steamId, note || null, now],
+    );
+  })();
+
+export const removeSquadPick = (
+  db: Database,
+  squadId: string,
+  steamId: string,
+  remoteId: string,
+): void =>
+  db.transaction(() => {
+    const squad = requireMembership(db, squadId, steamId);
+    const pick = db
+      .query<{ added_by: string }, [string, string]>(
+        "SELECT added_by FROM squad_picks WHERE squad_id = ? AND remote_id = ?",
+      )
+      .get(squadId, remoteId);
+    if (!pick) throw new NotFoundError("Pick not found");
+    if (pick.added_by !== steamId && squad.owner_steam_id !== steamId) {
+      throw new ForbiddenError(
+        "Only the member who added it or the owner can remove a pick",
+      );
+    }
+    db.run("DELETE FROM squad_picks WHERE squad_id = ? AND remote_id = ?", [
+      squadId,
+      remoteId,
+    ]);
+  })();
+
 export const setSharesSkins = (
   db: Database,
   squadId: string,
@@ -457,6 +524,17 @@ export const listSquads = (
       .all(params)
       .map((row) => [`${row.squad_id}:${row.steam_id}`, toOwnLoadout(row)]),
   );
+  const picks = Map.groupBy(
+    db
+      .query<PickRow, typeof params>(
+        `SELECT p.squad_id, p.remote_id, p.added_by, p.note, p.added_at
+         FROM squad_members me JOIN squad_picks p ON p.squad_id = me.squad_id
+         WHERE me.steam_id = $steamId AND ($squadId IS NULL OR me.squad_id = $squadId)
+         ORDER BY p.added_at, p.remote_id`,
+      )
+      .all(params),
+    (pick) => pick.squad_id,
+  );
 
   return squads.map((squad) => ({
     id: squad.id,
@@ -488,6 +566,12 @@ export const listSquads = (
         activity: inGame ? parseActivity(member.activity) : null,
       };
     }),
+    picks: (picks.get(squad.id) ?? []).map((pick) => ({
+      remoteId: pick.remote_id,
+      note: pick.note,
+      addedBy: pick.added_by,
+      addedAt: toIso(pick.added_at),
+    })),
   }));
 };
 
