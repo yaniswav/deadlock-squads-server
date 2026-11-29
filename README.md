@@ -27,6 +27,7 @@ flowchart LR
 ### What the server stores
 
 - Steam IDs (SteamID64) of people who signed in, and the display name they chose.
+- Whether each account lets friends see that it uses Squads (on by default). Only those accounts show up when a friend's manager looks up which of their Steam friends use the server.
 - Squads, their members, and invite codes (hashed).
 - Each member's active skins: catalog mod ids, submission type, selected file names and, for archives holding several VPKs, the paths of the ticked VPKs inside them, at most 12 KB per person.
 - Squad picks: the catalog mod ids members recommend to their squad, who added each one, its optional note (free text, up to 140 characters), and which members sharing skins in that squad have it enabled.
@@ -97,7 +98,8 @@ This table is a map, not a specification. The reference client is the source of 
 | GET    | `/auth/steam/callback`             | none   | Steam returns here; the server confirms the sign-in with Steam |
 | POST   | `/auth/login/exchange`             | none   | Trade the one-time sign-in code for a session token           |
 | POST   | `/auth/logout`                     | bearer | Revoke the current token                                      |
-| PUT    | `/v1/me`                           | bearer | Set display name, main heroes and their priority              |
+| GET    | `/v1/me`                           | bearer | Read your own settings (whether friends can see you use Squads) |
+| PUT    | `/v1/me`                           | bearer | Set display name, main heroes and their priority, or whether friends can see you use Squads |
 | PUT    | `/v1/me/status`                    | bearer | Report in-game status                                         |
 | GET    | `/v1/loadout`                      | bearer | Read your own published skins                                 |
 | PUT    | `/v1/loadout`                      | bearer | Publish your active skins (replaces the whole list)           |
@@ -118,6 +120,7 @@ This table is a map, not a specification. The reference client is the source of 
 | GET    | `/v1/invitations`                  | bearer | List the invitations sent to you                              |
 | POST   | `/v1/invitations/:squadId/accept`  | bearer | Accept an invitation and join the squad                       |
 | DELETE | `/v1/invitations/:squadId`         | bearer | Decline an invitation                                         |
+| POST   | `/v1/users/lookup`                 | bearer | Find which of up to 100 Steam IDs use this server and let friends see it (accounts the server lists) |
 
 ## Limits
 
@@ -140,6 +143,8 @@ This table is a map, not a specification. The reference client is the source of 
 | Sign-ins in progress                  | 10 per client address, 10,000 in total        |
 | Failed invite joins                   | 10 per 15 minutes per account                 |
 | Profile updates                       | 20 per 10 minutes per account                 |
+| Visibility switches (`discoverable` alone) | 20 per 10 minutes per account, counted apart from profile updates |
+| Squads user lookups                   | 100 ids per request; 20 requests and 300 ids per hour per account; 500 ids per hour per client address |
 | Status updates                        | 12 per minute per account                     |
 | Request body                          | 4 KB on `/auth`, 24 KB on `/v1`               |
 
