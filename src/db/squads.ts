@@ -145,12 +145,18 @@ const keepMains = (
 export const updateProfile = (
   db: Database,
   steamId: string,
-  { displayName, mains, mainPriorities }: UpdateProfileInput,
+  { displayName, mains, mainPriorities, discoverable }: UpdateProfileInput,
 ): void =>
   db.transaction(() => {
     if (displayName !== undefined) {
       db.run("UPDATE users SET display_name = ? WHERE steam_id = ?", [
         displayName,
+        steamId,
+      ]);
+    }
+    if (discoverable !== undefined) {
+      db.run("UPDATE users SET discoverable = ? WHERE steam_id = ?", [
+        discoverable ? 1 : 0,
         steamId,
       ]);
     }
@@ -181,6 +187,31 @@ export const updateProfile = (
       steamId,
     ]);
   })();
+
+/** A caller the middleware could not record reads as discoverable, the column default. */
+export const isDiscoverable = (db: Database, steamId: string): boolean =>
+  db
+    .query<{ discoverable: number }, [string]>(
+      "SELECT discoverable FROM users WHERE steam_id = ?",
+    )
+    .get(steamId)?.discoverable !== 0;
+
+/** The ids among `steamIds` with an account that lets friends see it, in the order given. */
+export const findSquadUsers = (
+  db: Database,
+  callerSteamId: string,
+  steamIds: readonly string[],
+): string[] => {
+  const found = new Set(
+    db
+      .query<{ steam_id: string }, [string, string]>(
+        "SELECT steam_id FROM users WHERE discoverable = 1 AND steam_id != ? AND steam_id IN (SELECT value FROM json_each(?))",
+      )
+      .all(callerSteamId, JSON.stringify(steamIds))
+      .map((row) => row.steam_id),
+  );
+  return steamIds.filter((steamId) => found.has(steamId));
+};
 
 export const setInGame = (
   db: Database,

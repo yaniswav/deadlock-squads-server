@@ -37,6 +37,7 @@ it("applies migrations once, across reopen and repeated runs", () => {
     { version: 9 },
     { version: 10 },
     { version: 11 },
+    { version: 12 },
   ]);
   expect(foreignKeys?.foreign_keys).toBe(1);
 });
@@ -105,6 +106,7 @@ it("adds the picks and friend invitation tables to a database at version 9", () 
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 10");
+  legacy.run("ALTER TABLE users DROP COLUMN discoverable");
   legacy.run("DROP TABLE squad_pick_users");
   legacy.run("DROP TABLE squad_picks");
   legacy.run("DROP TABLE squad_friend_invitations");
@@ -130,6 +132,7 @@ it("adds the pick users table to a database at version 10, keeping its picks", (
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 11");
+  legacy.run("ALTER TABLE users DROP COLUMN discoverable");
   legacy.run("DROP TABLE squad_pick_users");
   legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
   legacy.run(
@@ -155,6 +158,37 @@ it("adds the pick users table to a database at version 10, keeping its picks", (
   db.close();
 
   expect(rows).toEqual([{ remote_id: "10" }]);
+});
+
+it("turns discoverable on for the users of a database at version 11, and keeps the statements of a version 11 server working", () => {
+  const path = join(dir, "legacy.db");
+  mkdirSync(dir, { recursive: true });
+  const legacy = new Database(path, { create: true, strict: true });
+  migrate(legacy);
+  legacy.run("DELETE FROM schema_migrations WHERE version >= 12");
+  legacy.run("ALTER TABLE users DROP COLUMN discoverable");
+  legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
+  legacy.close();
+
+  const db = openDatabase(path);
+  db.run(
+    "INSERT INTO users (steam_id, created_at) VALUES ('2', 1) ON CONFLICT DO NOTHING",
+  );
+  db.run("UPDATE users SET display_name = 'Two' WHERE steam_id = '2'");
+  const users = db
+    .query<{ steam_id: string; discoverable: number }, []>(
+      "SELECT steam_id, discoverable FROM users ORDER BY steam_id",
+    )
+    .all();
+  const outOfRange = () =>
+    db.run("UPDATE users SET discoverable = 2 WHERE steam_id = '1'");
+  expect(outOfRange).toThrow();
+  db.close();
+
+  expect(users).toEqual([
+    { steam_id: "1", discoverable: 1 },
+    { steam_id: "2", discoverable: 1 },
+  ]);
 });
 
 it("deletes pick users with the pick or the membership, so an image without the table can still remove either", () => {
@@ -205,6 +239,7 @@ it("adds last_seen_at to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 3");
+  legacy.run("ALTER TABLE users DROP COLUMN discoverable");
   legacy.run("ALTER TABLE users DROP COLUMN main_priorities");
   legacy.run("ALTER TABLE users DROP COLUMN mains");
   legacy.run("ALTER TABLE users DROP COLUMN activity");
@@ -231,6 +266,7 @@ it("adds display_name to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 4");
+  legacy.run("ALTER TABLE users DROP COLUMN discoverable");
   legacy.run("ALTER TABLE users DROP COLUMN main_priorities");
   legacy.run("ALTER TABLE users DROP COLUMN mains");
   legacy.run("ALTER TABLE users DROP COLUMN activity");
@@ -256,6 +292,7 @@ it("adds in_game_at to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 5");
+  legacy.run("ALTER TABLE users DROP COLUMN discoverable");
   legacy.run("ALTER TABLE users DROP COLUMN main_priorities");
   legacy.run("ALTER TABLE users DROP COLUMN mains");
   legacy.run("ALTER TABLE users DROP COLUMN activity");
@@ -280,6 +317,7 @@ it("adds activity to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 6");
+  legacy.run("ALTER TABLE users DROP COLUMN discoverable");
   legacy.run("ALTER TABLE users DROP COLUMN main_priorities");
   legacy.run("ALTER TABLE users DROP COLUMN mains");
   legacy.run("ALTER TABLE users DROP COLUMN activity");
@@ -303,6 +341,7 @@ it("adds mains to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 7");
+  legacy.run("ALTER TABLE users DROP COLUMN discoverable");
   legacy.run("ALTER TABLE users DROP COLUMN main_priorities");
   legacy.run("ALTER TABLE users DROP COLUMN mains");
   legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
@@ -325,6 +364,7 @@ it("adds main_priorities to users of a database created before it", () => {
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 8");
+  legacy.run("ALTER TABLE users DROP COLUMN discoverable");
   legacy.run("ALTER TABLE users DROP COLUMN main_priorities");
   legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
   legacy.close();

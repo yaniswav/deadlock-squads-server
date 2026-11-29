@@ -130,6 +130,7 @@ const migrations: readonly string[] = [
   ) STRICT;
   CREATE INDEX IF NOT EXISTS squad_pick_users_member ON squad_pick_users(squad_id, steam_id);
   `,
+  "ALTER TABLE users ADD COLUMN discoverable INTEGER NOT NULL DEFAULT 1 CHECK (discoverable IN (0, 1));",
 ];
 
 export const migrate = (db: Database): void => {

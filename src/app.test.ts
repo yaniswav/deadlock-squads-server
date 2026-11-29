@@ -13,6 +13,8 @@ import {
   type Loadout,
   type LoadoutHero,
   type LoadoutMod,
+  type LookupUsersInput,
+  lookupUsersResponseSchema,
   type PublishLoadoutInput,
   type SetPickUsesInput,
   type UpdateProfileInput,
@@ -53,7 +55,8 @@ type RequestBody =
   | AddSquadPickInput
   | UpdateSquadPickInput
   | SetPickUsesInput
-  | CreateFriendInvitationsInput;
+  | CreateFriendInvitationsInput
+  | LookupUsersInput;
 
 const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
   let time = START;
@@ -64,7 +67,7 @@ const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
     accessMode,
     allowedSteamIds: new Set([ALICE, BOB, CAROL]),
     resolveSteamId: async (c) => c.req.header("x-steam-id") ?? null,
-    resolveClientIp: () => "127.0.0.1",
+    resolveClientIp: (c) => c.req.header("x-client-ip") ?? "127.0.0.1",
     verifySteamAssertion: async () => false,
     clock: () => time,
   });
@@ -1215,6 +1218,12 @@ describe("display names", () => {
     }
     expect((await rename(call, ALICE, "One too many")).status).toBe(429);
     expect((await rename(call, BOB, "Unaffected")).status).toBe(204);
+    expect(
+      (await call(ALICE, "PUT", "/v1/me", { discoverable: false })).status,
+    ).toBe(204);
+    expect(await ownProfileOf(call, ALICE)).toStrictEqual({
+      discoverable: false,
+    });
 
     advance(10 * 60 * 1000);
     expect((await rename(call, ALICE, "Back")).status).toBe(204);
@@ -2125,5 +2134,211 @@ describe("friend invitations", () => {
     expect(countRows(db, "squad_friend_invitations")).toBe(1);
     await call(BOB, "DELETE", `/v1/squads/${squad.id}`);
     expect(countRows(db, "squad_friend_invitations")).toBe(0);
+  });
+});
+
+const lookUp = (
+  call: ReturnType<typeof setup>["call"],
+  caller: string,
+  steamIds: string[],
+) => call(caller, "POST", "/v1/users/lookup", { steamIds });
+
+const squadUsersOf = async (res: Response) => {
+  expect(res.status).toBe(200);
+  return lookupUsersResponseSchema.parse(await res.json()).squadUsers;
+};
+
+const ownProfileOf = async (
+  call: ReturnType<typeof setup>["call"],
+  caller: string,
+) => {
+  const res = await call(caller, "GET", "/v1/me");
+  expect(res.status).toBe(200);
+  return res.json();
+};
+
+describe("discoverable", () => {
+  it("starts on, and a request with only discoverable switches it without touching the name", async () => {
+    const { call, createSquad, squadsOf } = setup();
+    await createSquad(ALICE);
+    expect(await ownProfileOf(call, ALICE)).toStrictEqual({
+      discoverable: true,
+    });
+    await call(ALICE, "PUT", "/v1/me", { displayName: "Alice" });
+
+    expect(
+      (await call(ALICE, "PUT", "/v1/me", { discoverable: false })).status,
+    ).toBe(204);
+    expect(await ownProfileOf(call, ALICE)).toStrictEqual({
+      discoverable: false,
+    });
+    expect((await squadsOf(ALICE))[0]?.members[0]?.displayName).toBe("Alice");
+
+    await call(ALICE, "PUT", "/v1/me", { discoverable: true });
+    expect(await ownProfileOf(call, ALICE)).toStrictEqual({
+      discoverable: true,
+    });
+  });
+
+  it("rejects a value that is not a boolean", async () => {
+    const { app } = setup();
+    const res = await app.request("/v1/me", {
+      method: "PUT",
+      headers: { "content-type": "application/json", "x-steam-id": ALICE },
+      body: JSON.stringify({ discoverable: 1 }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("stays out of every squad response", async () => {
+    const { call, createSquad, join } = setup();
+    const { invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    const listed = await call(BOB, "GET", "/v1/squads");
+    expect(await listed.text()).not.toContain("discoverable");
+  });
+});
+
+describe("squad user lookup", () => {
+  const ids = (from: number, length: number) =>
+    Array.from({ length }, (_, index) => steamId(from + index));
+
+  it("returns accounts that let friends see them, never the caller, once each in the order asked", async () => {
+    const { call } = setup();
+    for (const caller of [ALICE, BOB, CAROL]) {
+      await call(caller, "GET", "/v1/squads");
+    }
+    await call(CAROL, "PUT", "/v1/me", { discoverable: false });
+    const unknown = steamId(77);
+
+    expect(
+      await squadUsersOf(
+        await lookUp(call, ALICE, [unknown, CAROL, BOB, ALICE, BOB]),
+      ),
+    ).toEqual([BOB]);
+
+    await call(CAROL, "PUT", "/v1/me", { discoverable: true });
+    expect(await squadUsersOf(await lookUp(call, ALICE, [CAROL, BOB]))).toEqual(
+      [CAROL, BOB],
+    );
+  });
+
+  it("answers the same for a hidden account and one the server has never seen", async () => {
+    const { call } = setup();
+    await call(CAROL, "PUT", "/v1/me", { discoverable: false });
+
+    const hidden = await answerOf(await lookUp(call, ALICE, [CAROL]));
+    const unknown = await answerOf(await lookUp(call, ALICE, [steamId(77)]));
+    expect(hidden.status).toBe(200);
+    expect(unknown).toEqual(hidden);
+  });
+
+  it("rejects an empty list, more than 100 ids and an id that is not a SteamID64", async () => {
+    const { call } = setup();
+    expect((await lookUp(call, ALICE, [])).status).toBe(400);
+    expect((await lookUp(call, ALICE, ids(300, 101))).status).toBe(400);
+    expect((await lookUp(call, ALICE, ["12345"])).status).toBe(400);
+    expect((await lookUp(call, ALICE, ids(300, 100))).status).toBe(200);
+  });
+
+  it("throttles each account by distinct ids and by lookups until the window passes", async () => {
+    const { advance, call } = setup();
+    expect((await lookUp(call, ALICE, ids(300, 100))).status).toBe(200);
+    expect((await lookUp(call, ALICE, ids(400, 100))).status).toBe(200);
+    expect(
+      (
+        await lookUp(
+          call,
+          ALICE,
+          Array.from({ length: 100 }, () => BOB),
+        )
+      ).status,
+    ).toBe(200);
+    expect((await lookUp(call, ALICE, ids(500, 100))).status).toBe(429);
+    expect((await lookUp(call, ALICE, ids(500, 99))).status).toBe(200);
+    expect((await lookUp(call, ALICE, [BOB])).status).toBe(429);
+    expect((await lookUp(call, BOB, ids(300, 100))).status).toBe(200);
+
+    for (let attempt = 1; attempt < 20; attempt++) {
+      expect((await lookUp(call, BOB, [ALICE])).status).toBe(200);
+    }
+    expect((await lookUp(call, BOB, [ALICE])).status).toBe(429);
+
+    advance(HOUR_MS);
+    expect((await lookUp(call, ALICE, [BOB])).status).toBe(200);
+    expect((await lookUp(call, BOB, [ALICE])).status).toBe(200);
+  });
+
+  it("throttles one address across accounts by distinct ids", async () => {
+    const { app } = setup("open");
+    const lookUpFrom = (caller: string, ip: string, steamIds: string[]) =>
+      app.request("/v1/users/lookup", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-steam-id": caller,
+          "x-client-ip": ip,
+        },
+        body: JSON.stringify({ steamIds }),
+      });
+
+    for (let account = 0; account < 5; account++) {
+      for (let batch = 0; batch < 3; batch++) {
+        expect(
+          (
+            await lookUpFrom(
+              steamId(200 + account),
+              "203.0.113.7",
+              ids(1000 + batch * 100, 100),
+            )
+          ).status,
+        ).toBe(200);
+      }
+    }
+    expect(
+      (await lookUpFrom(steamId(205), "203.0.113.7", [ALICE])).status,
+    ).toBe(429);
+    expect(
+      (await lookUpFrom(steamId(205), "198.51.100.9", [ALICE])).status,
+    ).toBe(200);
+  });
+
+  it("is refused to unlisted accounts in closed and strict mode, squad members included, and open to all in open mode", async () => {
+    const closed = setup();
+    expect((await lookUp(closed.call, UNLISTED, [ALICE])).status).toBe(403);
+    const { invite } = await closed.createSquad(ALICE);
+    await closed.join(UNLISTED, invite.code);
+    expect((await lookUp(closed.call, UNLISTED, [ALICE])).status).toBe(403);
+    expect(
+      await squadUsersOf(await lookUp(closed.call, ALICE, [UNLISTED])),
+    ).toEqual([UNLISTED]);
+
+    const strict = setup("strict");
+    await strict.call(BOB, "GET", "/v1/squads");
+    expect((await lookUp(strict.call, UNLISTED, [BOB])).status).toBe(403);
+    expect(await squadUsersOf(await lookUp(strict.call, ALICE, [BOB]))).toEqual(
+      [BOB],
+    );
+
+    const kicked = await closed.call(
+      ALICE,
+      "DELETE",
+      `/v1/squads/${(await closed.squadsOf(ALICE))[0]?.id}/members/${UNLISTED}`,
+    );
+    expect(kicked.status).toBe(204);
+    expect(
+      await squadUsersOf(await lookUp(closed.call, ALICE, [UNLISTED])),
+    ).toEqual([]);
+    const outsider = steamId(98);
+    await closed.call(outsider, "GET", "/v1/invitations");
+    expect(
+      await squadUsersOf(await lookUp(closed.call, ALICE, [outsider])),
+    ).toEqual([]);
+
+    const open = setup("open");
+    await open.call(ALICE, "GET", "/v1/squads");
+    expect(
+      await squadUsersOf(await lookUp(open.call, UNLISTED, [ALICE])),
+    ).toEqual([ALICE]);
   });
 });
