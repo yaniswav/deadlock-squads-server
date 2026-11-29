@@ -14,6 +14,16 @@ export const loadoutModSchema = z.object({
   remoteId: z.string().min(1).max(32),
   submissionType: submissionTypeSchema,
   selectedFiles: z.array(z.string().min(1).max(255)).max(20).optional(),
+  /** VPKs ticked inside a multi-VPK archive of `selectedFiles`; `path` is relative to the archive. Absent from older clients. */
+  selectedVpks: z
+    .array(
+      z.object({
+        archive: z.string().min(1).max(255),
+        path: z.string().min(1).max(255),
+      }),
+    )
+    .max(20)
+    .optional(),
 });
 
 export const loadoutHeroSchema = z.object({

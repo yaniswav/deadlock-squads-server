@@ -134,6 +134,56 @@ export const squadMemberSchema = z.object({
   activity: gameActivitySchema.nullable().optional(),
 });
 
+export const MAX_SQUAD_PICKS = 30;
+export const MAX_PICK_NOTE_LENGTH = 140;
+
+/** A catalog mod id: `123` for mods, `snd-123` for sounds. */
+export const pickRemoteIdSchema = z.string().regex(/^(snd-)?[1-9]\d{0,11}$/);
+
+export const addSquadPickInputSchema = z.object({
+  remoteId: pickRemoteIdSchema,
+  note: z.string().trim().max(MAX_PICK_NOTE_LENGTH).nullable(),
+});
+
+/** A mod a member recommends to the squad; installing it is always manual. */
+export const squadPickSchema = z.object({
+  remoteId: z.string().min(1).max(32),
+  note: z.string().nullable(),
+  addedBy: steamId64Schema,
+  addedAt: z.string(),
+});
+
+export const FRIEND_INVITATION_EXPIRY_HOURS = 24 * 7;
+export const MAX_FRIEND_INVITATION_BATCH = 20;
+
+export const createFriendInvitationsInputSchema = z.object({
+  steamIds: z.array(steamId64Schema).min(1).max(MAX_FRIEND_INVITATION_BATCH),
+});
+
+/** An invitation the owner sent; a declined one looks the same as one not answered yet. */
+export const friendInvitationSchema = z.object({
+  steamId: steamId64Schema,
+  expiresAt: z.string(),
+});
+
+/** An invitation sent to the caller; the squad name and inviter name are chosen by the inviter and never verified. */
+export const incomingFriendInvitationSchema = z.object({
+  squadId: z.string(),
+  squadName: z.string(),
+  inviterSteamId: steamId64Schema,
+  inviterDisplayName: z.string().nullable(),
+  memberCount: z.number().int(),
+  expiresAt: z.string(),
+});
+
+export const incomingFriendInvitationsResponseSchema = z.array(
+  incomingFriendInvitationSchema,
+);
+
+/**
+ * `picks` is absent from older servers.
+ * `invitations` is present, possibly empty, only for the owner on a server that supports them.
+ */
 export const squadSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -141,6 +191,8 @@ export const squadSchema = z.object({
   expiresAt: z.string().nullable(),
   createdAt: z.string(),
   members: z.array(squadMemberSchema),
+  picks: z.array(squadPickSchema).optional(),
+  invitations: z.array(friendInvitationSchema).optional(),
 });
 
 export const squadsResponseSchema = z.array(squadSchema);
@@ -161,5 +213,14 @@ export type UpdateStatusInput = z.infer<typeof updateStatusInputSchema>;
 export type GameActivity = z.infer<typeof gameActivitySchema>;
 export type SquadInvite = z.infer<typeof squadInviteSchema>;
 export type SquadMember = z.infer<typeof squadMemberSchema>;
+export type AddSquadPickInput = z.infer<typeof addSquadPickInputSchema>;
+export type SquadPick = z.infer<typeof squadPickSchema>;
+export type CreateFriendInvitationsInput = z.infer<
+  typeof createFriendInvitationsInputSchema
+>;
+export type FriendInvitation = z.infer<typeof friendInvitationSchema>;
+export type IncomingFriendInvitation = z.infer<
+  typeof incomingFriendInvitationSchema
+>;
 export type Squad = z.infer<typeof squadSchema>;
 export type CreateSquadResponse = z.infer<typeof createSquadResponseSchema>;
