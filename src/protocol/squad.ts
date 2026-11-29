@@ -37,20 +37,49 @@ export const mainPrioritiesSchema = z
     message: `At most ${MAX_MAIN_HEROES} priorities`,
   });
 
-/** Send any of `displayName`, `mains`, `mainPriorities`; whatever is absent stays as it is. */
+/**
+ * Send any of `displayName`, `mains`, `mainPriorities`, `discoverable`; whatever is absent stays as it is.
+ * A server older than `discoverable` drops it, and rejects a request that holds nothing else.
+ */
 export const updateProfileInputSchema = z
   .object({
     displayName: displayNameSchema.optional(),
     mains: mainHeroesSchema.optional(),
     mainPriorities: mainPrioritiesSchema.optional(),
+    discoverable: z.boolean().optional(),
   })
   .refine(
     (input) =>
       input.displayName !== undefined ||
       input.mains !== undefined ||
-      input.mainPriorities !== undefined,
-    { message: "Send a display name, mains, priorities, or a combination" },
+      input.mainPriorities !== undefined ||
+      input.discoverable !== undefined,
+    {
+      message:
+        "Send a display name, mains, priorities, discoverable, or a combination",
+    },
   );
+
+/** What the caller set on the server; `discoverable` lets friends who look them up see they use Squads. */
+export const ownProfileSchema = z.object({ discoverable: z.boolean() });
+
+export const MAX_USER_LOOKUP_BATCH = 100;
+/** Distinct ids one account may look up per window. */
+export const MAX_USER_LOOKUP_IDS = 300;
+export const USER_LOOKUP_WINDOW_MS = 60 * 60 * 1000;
+
+export const lookupUsersInputSchema = z.object({
+  steamIds: z
+    .array(steamId64Schema)
+    .min(1)
+    .max(MAX_USER_LOOKUP_BATCH)
+    .transform((steamIds) => [...new Set(steamIds)]),
+});
+
+/** The looked-up ids that use this server and let friends see it; a hidden account looks like no account. */
+export const lookupUsersResponseSchema = z.object({
+  squadUsers: z.array(steamId64Schema),
+});
 
 export const GAME_ACTIVITY_PHASES = [
   "menu",
@@ -221,6 +250,9 @@ export type UpdateSquadMembershipInput = z.infer<
   typeof updateSquadMembershipInputSchema
 >;
 export type UpdateProfileInput = z.infer<typeof updateProfileInputSchema>;
+export type OwnProfile = z.infer<typeof ownProfileSchema>;
+export type LookupUsersInput = z.input<typeof lookupUsersInputSchema>;
+export type LookupUsersResponse = z.infer<typeof lookupUsersResponseSchema>;
 export type UpdateStatusInput = z.infer<typeof updateStatusInputSchema>;
 export type GameActivity = z.infer<typeof gameActivitySchema>;
 export type SquadInvite = z.infer<typeof squadInviteSchema>;
