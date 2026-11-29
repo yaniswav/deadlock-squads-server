@@ -35,22 +35,91 @@ it("applies migrations once, across reopen and repeated runs", () => {
     { version: 7 },
     { version: 8 },
     { version: 9 },
+    { version: 10 },
   ]);
   expect(foreignKeys?.foreign_keys).toBe(1);
 });
 
-it("purges expired invites through an index", () => {
+it.each([
+  ["squad_invites", "squad_invites_expires_at"],
+  ["squad_friend_invitations", "squad_friend_invitations_expires_at"],
+])("purges expired %s through an index", (table, index) => {
   const db = openDatabase(":memory:");
   const plan = db
     .query<{ detail: string }, [number]>(
-      "EXPLAIN QUERY PLAN DELETE FROM squad_invites WHERE expires_at <= ?",
+      `EXPLAIN QUERY PLAN DELETE FROM ${table} WHERE expires_at <= ?`,
     )
     .all(0);
   db.close();
 
   expect(plan.map((step) => step.detail).join("\n")).toContain(
-    "INDEX squad_invites_expires_at",
+    `INDEX ${index}`,
   );
+});
+
+it("deletes a member's picks with the membership, and a squad's invitations with the squad", () => {
+  const db = openDatabase(":memory:");
+  db.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1), ('2', 1)");
+  db.run(
+    "INSERT INTO squads (id, name, owner_steam_id, created_at) VALUES ('s', 'S', '1', 1)",
+  );
+  db.run(
+    "INSERT INTO squad_members (squad_id, steam_id, joined_at) VALUES ('s', '1', 1), ('s', '2', 1)",
+  );
+  db.run(
+    "INSERT INTO squad_picks (squad_id, remote_id, added_by, added_at) VALUES ('s', '10', '1', 1), ('s', '20', '2', 1)",
+  );
+  db.run(
+    "INSERT INTO squad_friend_invitations (squad_id, invitee_steam_id, inviter_steam_id, expires_at, created_at) VALUES ('s', '3', '1', 9, 1)",
+  );
+  const picks = () =>
+    db
+      .query<{ remote_id: string }, []>("SELECT remote_id FROM squad_picks")
+      .all();
+  const invitations = () =>
+    db
+      .query<{ count: number }, []>(
+        "SELECT COUNT(*) AS count FROM squad_friend_invitations",
+      )
+      .get()?.count;
+
+  expect(() =>
+    db.run(
+      "INSERT INTO squad_picks (squad_id, remote_id, added_by, added_at) VALUES ('s', '30', '3', 1)",
+    ),
+  ).toThrow();
+  db.run("DELETE FROM squad_members WHERE steam_id = '2'");
+  expect(picks()).toEqual([{ remote_id: "10" }]);
+  expect(invitations()).toBe(1);
+
+  db.run("DELETE FROM squads WHERE id = 's'");
+  expect(picks()).toEqual([]);
+  expect(invitations()).toBe(0);
+  db.close();
+});
+
+it("adds the picks and friend invitation tables to a database at version 9", () => {
+  const path = join(dir, "legacy.db");
+  mkdirSync(dir, { recursive: true });
+  const legacy = new Database(path, { create: true, strict: true });
+  migrate(legacy);
+  legacy.run("DELETE FROM schema_migrations WHERE version >= 10");
+  legacy.run("DROP TABLE squad_picks");
+  legacy.run("DROP TABLE squad_friend_invitations");
+  legacy.close();
+
+  const db = openDatabase(path);
+  const tables = db
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('squad_picks', 'squad_friend_invitations') ORDER BY name",
+    )
+    .all();
+  db.close();
+
+  expect(tables).toEqual([
+    { name: "squad_friend_invitations" },
+    { name: "squad_picks" },
+  ]);
 });
 
 it("adds last_seen_at to users of a database created before it", () => {
