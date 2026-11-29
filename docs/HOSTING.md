@@ -244,7 +244,7 @@ Everyone signs in with Steam. `ACCESS_MODE` decides what a signed-in account may
 | Mode     | Who can sign in          | Who can create squads    | What an invite does for an unlisted account                           | Use it when                                         |
 | -------- | ------------------------ | ------------------------ | --------------------------------------------------------------------- | --------------------------------------------------- |
 | `strict` | Only `ALLOWED_STEAM_IDS` | Only `ALLOWED_STEAM_IDS` | Nothing: the account is refused at sign-in, invite or not.            | You host for a known group of friends.              |
-| `closed` | Any Steam account        | Only `ALLOWED_STEAM_IDS` | Lets it join that squad, then use the server, but not create squads.  | You run the squads and want to invite people freely. |
+| `closed` | Any Steam account        | Only `ALLOWED_STEAM_IDS` | Lets it join that squad, by invite link or by accepting an invitation, then use the server, but not create squads. | You run the squads and want to invite people freely. |
 | `open`   | Any Steam account        | Any Steam account        | Joins the squad. Nothing else is restricted.                          | You run a public server and are ready to moderate it. |
 
 For a first deployment, use **`strict`**. It is the smallest exposure, and you can switch later by editing `.env` and running `docker compose up -d` (Compose recreates the container when its settings change).
@@ -378,7 +378,7 @@ A minimal cron check that writes to syslog when the server is down:
 - **Keep `.env` at mode 600.** It holds no secrets, but it does list your friends' Steam IDs.
 - **Use `strict` unless you need more.**
 
-What you, the operator, can see: Steam IDs, display names, which squads exist and who is in them, each member's active skins (catalog mod ids and file names), when each member was last seen, and whether they are in game, with the game phase and hero. You never see mod files, paths on players' disks, or Steam credentials.
+What you, the operator, can see: Steam IDs, display names, which squads exist and who is in them, each member's active skins (catalog mod ids, file names and the paths of VPKs ticked inside archives), each squad's picks with their notes and which members use them, friend invitations (including Steam IDs of invited people who never signed in), when each member was last seen, and whether they are in game, with the game phase and hero. You never see mod files, paths on players' disks, or Steam credentials.
 
 ## 8. Troubleshooting
 
@@ -395,7 +395,7 @@ What you, the operator, can see: Steam IDs, display names, which squads exist an
 | "Steam did not answer" (502)                                                                  | The server cannot reach `steamcommunity.com` over HTTPS, or Steam is down. Check outbound traffic from the machine.                                                                                                                                                                    |
 | 429 "Too many sign-in attempts" or "Too many failed sign-ins from your network"              | Sign-in limits are per client address and reset after 15 minutes (or on restart). If every player hits them together, the server sees the proxy's address: set `TRUSTED_PROXY=true` behind your single proxy.                                                                         |
 | 429 "Too many failed attempts" when joining                                                   | Ten wrong invite codes in 15 minutes for that account. Wait, and check the link was copied whole.                                                                                                                                                                                      |
-| 409 when creating or joining a squad, or creating an invite                                  | A limit was reached: an account can be in at most 8 squads, a squad has at most 20 members and 10 live invites.                                                                                                                                                                                          |
+| 409 when creating or joining a squad, or creating an invite                                  | A limit was reached: an account can be in at most 8 squads, a squad has at most 20 members, 10 live invites, 20 pending friend invitations and 30 picks.                                                                                                                                                                                          |
 | `/health` returns 503 `{"status":"degraded"}`                                                | The database cannot be written: disk full (`df -h`, `docker system df`) or a read-only filesystem. Free space; the status recovers within 30 seconds.                                                                                                                                  |
 
 ## 9. Before opening a public server
@@ -404,7 +404,7 @@ What you, the operator, can see: Steam IDs, display names, which squads exist an
 
 - [ ] **Deleting one's data.** There is no route yet for a user to delete their account and data. Users can leave squads and sign out, but their Steam ID, display name and last published skins stay in the database. You would have to handle deletion requests by hand in SQLite.
 - [ ] **Rate limits.** Sign-ins, failed joins, profile and status updates are limited (see the README). An account can be in at most 8 squads and its skins list is capped at 12 KB, but creating squads and publishing skins are not rate limited over time. Watch your logs and disk.
-- [ ] **Display names and squad names.** They are free text (up to 32 and 40 characters). There is no moderation tool; you would act directly in the database.
-- [ ] **Privacy notice.** Tell users what the server stores: Steam ID, display name, squads and memberships, active skins (catalog mod ids and file names), main heroes, last-seen time and in-game status (phase and hero), hashed session tokens. Say who runs the server, where it is hosted, how long you keep data and backups, and how to ask for deletion.
+- [ ] **Display names, squad names and pick notes.** They are free text (up to 32, 40 and 140 characters). There is no moderation tool; you would act directly in the database.
+- [ ] **Privacy notice.** Tell users what the server stores: Steam ID, display name, squads and memberships, active skins (catalog mod ids, file names and VPK paths inside archives), squad picks with their notes and who uses them, friend invitations (an invitation stores the invited Steam ID even if that person never signed in, until it expires after 7 days), main heroes, last-seen time and in-game status (phase and hero), hashed session tokens. Say who runs the server, where it is hosted, how long you keep data and backups, and how to ask for deletion.
 - [ ] **Backups and monitoring** set up as in [Operations](#6-operations).
 - [ ] **A way to reach you**, for abuse reports and deletion requests.

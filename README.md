@@ -28,7 +28,9 @@ flowchart LR
 
 - Steam IDs (SteamID64) of people who signed in, and the display name they chose.
 - Squads, their members, and invite codes (hashed).
-- Each member's active skins: catalog mod ids, submission type and selected file names, at most 12 KB per person.
+- Each member's active skins: catalog mod ids, submission type, selected file names and, for archives holding several VPKs, the paths of the ticked VPKs inside them, at most 12 KB per person.
+- Squad picks: the catalog mod ids members recommend to their squad, who added each one, its optional note (free text, up to 140 characters), and which members sharing skins in that squad have it enabled.
+- Friend invitations: the squad, the Steam ID of the invited account and of the owner who sent it, and when it expires or was declined or revoked. The invited account does not have to have signed in, so these can be Steam IDs of people who never used the server. Invitations are deleted once they expire, 7 days after being sent.
 - Online and in-game status (game phase and hero), main heroes, and when each person was last seen.
 - Session tokens, hashed.
 
@@ -78,7 +80,7 @@ Settings are environment variables. The server refuses to start when one is inva
 Everyone signs in with Steam. The mode decides what a signed-in account may do.
 
 - **`strict`**: only the accounts in `ALLOWED_STEAM_IDS` can sign in. Everyone else is turned away, even with an invite. Best for a group of friends, and the recommended start.
-- **`closed`**: anyone can sign in, but only listed accounts can create squads. Others can use the server once they have joined a squad through an invite.
+- **`closed`**: anyone can sign in, but only listed accounts can create squads. Others can use the server once they have joined a squad through an invite link or by accepting an invitation; before that they may only join, and list, accept or decline the invitations sent to them.
 - **`open`**: anyone with a Steam account can sign in and create squads. Only for a public server you are ready to look after.
 
 ## API overview
@@ -107,6 +109,15 @@ This table is a map, not a specification. The reference client is the source of 
 | DELETE | `/v1/squads/:id`                   | bearer | Delete a squad (owner)                                        |
 | DELETE | `/v1/squads/:id/members/:steamId`  | bearer | Remove a member (owner)                                       |
 | PATCH  | `/v1/squads/:id/me`                | bearer | Turn sharing your skins in that squad on or off               |
+| POST   | `/v1/squads/:id/picks`             | bearer | Recommend a catalog mod to the squad, with an optional note   |
+| PUT    | `/v1/squads/:id/picks/uses`        | bearer | Report which of the squad's picks you have enabled (replaces the whole set) |
+| PATCH  | `/v1/squads/:id/picks/:remoteId`   | bearer | Edit a pick's note (the member who added it, or the owner)    |
+| DELETE | `/v1/squads/:id/picks/:remoteId`   | bearer | Remove a pick (the member who added it, or the owner)         |
+| POST   | `/v1/squads/:id/invitations`       | bearer | Invite Steam accounts to the squad (owner)                    |
+| DELETE | `/v1/squads/:id/invitations/:steamId` | bearer | Revoke an invitation (owner)                               |
+| GET    | `/v1/invitations`                  | bearer | List the invitations sent to you                              |
+| POST   | `/v1/invitations/:squadId/accept`  | bearer | Accept an invitation and join the squad                       |
+| DELETE | `/v1/invitations/:squadId`         | bearer | Decline an invitation                                         |
 
 ## Limits
 
@@ -116,6 +127,13 @@ This table is a map, not a specification. The reference client is the source of 
 | Squads an account can be in           | 8                                             |
 | Members per squad                     | 20                                            |
 | Live invites per squad                | 10                                            |
+| Pending friend invitations per squad  | 20, each valid 7 days                         |
+| Invitations listed for an account     | 50, oldest first                              |
+| Invited Steam accounts                | 40 per hour per account                       |
+| Picks per squad                       | 30, notes up to 140 characters                |
+| Pick additions                        | 10 per 10 minutes per account                 |
+| Pick note edits                       | 10 per 10 minutes per account                 |
+| Pick use reports                      | 30 per 10 minutes per account and squad       |
 | Sessions per account                  | 10, each valid 30 days and renewed when used  |
 | Sign-in starts                        | 30 per 15 minutes per client address          |
 | Failed sign-ins                       | 10 per 15 minutes per client address          |
@@ -133,7 +151,7 @@ An IPv6 client counts as its whole `/64`. Rate limit counters live in memory and
 - Session tokens and invite codes are random and stored only as SHA-256 hashes. A copy of the database does not let anyone sign in.
 - `TRUSTED_PROXY=true` makes the server believe the last `X-Forwarded-For` entry. Set it only behind your own single proxy, never when the server is reachable directly.
 - `/join/` and `/auth/` URLs carry invite codes and sign-in data. The nginx example turns access logs off for them; Caddy does not log requests by default.
-- The operator can see Steam IDs, display names, squads and members, each member's active skins, last-seen times and in-game status. See [SECURITY.md](SECURITY.md) to report a problem.
+- The operator can see Steam IDs, display names, squads and members, each member's active skins, squad picks with their notes and who uses them, friend invitations, last-seen times and in-game status. See [SECURITY.md](SECURITY.md) to report a problem.
 
 ## Hosting and backups
 
@@ -143,7 +161,7 @@ All state is one SQLite file in the `/data` volume. Back it up with `sqlite3 .ba
 
 ```sh
 bun install
-bun test             # 86 tests
+bun test             # 123 tests
 bun run check-types
 bun run lint
 bun run format
