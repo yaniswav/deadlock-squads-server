@@ -26,6 +26,7 @@ import {
 import type { AppEnv } from "./http";
 import { logger } from "./logger";
 import { createAuthRoutes } from "./routes/auth";
+import { createInvitationRoutes } from "./routes/invitations";
 import { createJoinRoutes } from "./routes/join";
 import { createLoadoutRoutes } from "./routes/loadout";
 import { createMeRoutes } from "./routes/me";
@@ -37,6 +38,9 @@ const MAX_REQUEST_BYTES = 2 * MAX_LOADOUT_BYTES;
 const MAX_AUTH_REQUEST_BYTES = 4 * 1024;
 const WRITE_PROBE_INTERVAL_MS = 30_000;
 const JOIN_SQUAD_PATH = "/v1/squads/join";
+const INVITATIONS_PATH = "/v1/invitations";
+const ACCEPT_INVITATION_PATH = /^\/v1\/invitations\/[^/]+\/accept$/;
+const DECLINE_INVITATION_PATH = /^\/v1\/invitations\/[^/]+$/;
 const SERVER_INFO: SyncServerInfo = {
   app: SYNC_SERVER_APP,
   protocol: SYNC_PROTOCOL_VERSION,
@@ -60,6 +64,13 @@ export interface AppOptions {
   verifySteamAssertion: (fields: OpenIdFields) => Promise<boolean>;
   clock: () => number;
 }
+
+/** What an account outside the allow-list may do in `closed` mode before it belongs to a squad. */
+const isAdmissionRoute = (method: string, path: string): boolean =>
+  (method === "POST" &&
+    (path === JOIN_SQUAD_PATH || ACCEPT_INVITATION_PATH.test(path))) ||
+  (method === "GET" && path === INVITATIONS_PATH) ||
+  (method === "DELETE" && DECLINE_INVITATION_PATH.test(path));
 
 const errorResponse = (error: Error, c: Context) => {
   if (error instanceof HTTPException) return error.getResponse();
@@ -128,15 +139,16 @@ export const createApp = ({
         if (steamId === null) throw new UnauthorizedError();
         const now = clock();
         tolerateWriteFailure(() => deleteExpired(db, now), now);
-        const isJoin =
-          c.req.method === "POST" && c.req.path === JOIN_SQUAD_PATH;
         if (!isFullyAdmitted(steamId)) {
           if (accessMode === "strict") {
             throw new ForbiddenError(
               "This server does not accept your account",
             );
           }
-          if (!isJoin && !belongsToSquad(db, steamId)) {
+          if (
+            !isAdmissionRoute(c.req.method, c.req.path) &&
+            !belongsToSquad(db, steamId)
+          ) {
             throw new ForbiddenError(
               "Join a squad with an invite code to use this server",
             );
@@ -157,5 +169,6 @@ export const createApp = ({
       createSquadRoutes(db, clock, isFullyAdmitted, publicUrl),
     )
     .route("/v1/loadout", createLoadoutRoutes(db, clock))
+    .route(INVITATIONS_PATH, createInvitationRoutes(db, clock))
     .onError(errorResponse);
 };

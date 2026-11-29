@@ -2,10 +2,13 @@ import type { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import {
   type AddSquadPickInput,
+  type CreateFriendInvitationsInput,
   type CreateInviteInput,
   type CreateSquadInput,
   createSquadResponseSchema,
+  FRIEND_INVITATION_EXPIRY_HOURS,
   type GameActivity,
+  incomingFriendInvitationsResponseSchema,
   type JoinSquadInput,
   type Loadout,
   type LoadoutHero,
@@ -45,7 +48,8 @@ type RequestBody =
   | UpdateProfileInput
   | UpdateStatusInput
   | PublishLoadoutInput
-  | AddSquadPickInput;
+  | AddSquadPickInput
+  | CreateFriendInvitationsInput;
 
 const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
   let time = START;
@@ -122,6 +126,24 @@ const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
     note: string | null = null,
   ) => call(caller, "POST", `/v1/squads/${squadId}/picks`, { remoteId, note });
 
+  const inviteFriends = (owner: string, squadId: string, steamIds: string[]) =>
+    call(owner, "POST", `/v1/squads/${squadId}/invitations`, { steamIds });
+
+  const revokeInvitation = (owner: string, squadId: string, invitee: string) =>
+    call(owner, "DELETE", `/v1/squads/${squadId}/invitations/${invitee}`);
+
+  const incoming = async (caller: string) => {
+    const res = await call(caller, "GET", "/v1/invitations");
+    expect(res.status).toBe(200);
+    return incomingFriendInvitationsResponseSchema.parse(await res.json());
+  };
+
+  const accept = (caller: string, squadId: string) =>
+    call(caller, "POST", `/v1/invitations/${squadId}/accept`);
+
+  const decline = (caller: string, squadId: string) =>
+    call(caller, "DELETE", `/v1/invitations/${squadId}`);
+
   return {
     db,
     app,
@@ -133,6 +155,11 @@ const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
     squadsOf,
     publish,
     addPick,
+    inviteFriends,
+    revokeInvitation,
+    incoming,
+    accept,
+    decline,
   };
 };
 
@@ -688,10 +715,14 @@ describe("caps", () => {
   });
 
   it("fits the squad list within the desktop's response cap with every squad full and padded", async () => {
-    const { advance, call, join, publish, addPick } = setup("open");
+    const { advance, call, join, publish, addPick, inviteFriends } =
+      setup("open");
     const [caller = ALICE, ...others] = Array.from(
       { length: MAX_SQUAD_MEMBERS },
       (_, member) => steamId(200 + member),
+    );
+    const invitees = Array.from({ length: MAX_SQUAD_MEMBERS }, (_, invitee) =>
+      steamId(500 + invitee),
     );
     const mains = Array.from({ length: MAX_MAIN_HEROES }, (_, hero) =>
       String(hero).padEnd(64, CONTROL_CHAR),
@@ -721,6 +752,10 @@ describe("caps", () => {
         );
         expect(added.status).toBe(201);
       }
+      advance(HOUR_MS);
+      expect((await inviteFriends(caller, created.id, invitees)).status).toBe(
+        204,
+      );
     }
     for (const member of [caller, ...others]) {
       expect((await publish(member, heroes)).status).toBe(200);
@@ -745,6 +780,9 @@ describe("caps", () => {
     expect(members.filter((member) => member.inGame !== true)).toEqual([]);
     expect(squads.flatMap((squad) => squad.picks ?? [])).toHaveLength(
       MAX_SQUADS_PER_USER * MAX_SQUAD_PICKS,
+    );
+    expect(squads.flatMap((squad) => squad.invitations ?? [])).toHaveLength(
+      MAX_SQUADS_PER_USER * MAX_SQUAD_MEMBERS,
     );
     expect(new TextEncoder().encode(body).length).toBeLessThan(
       DESKTOP_MAX_RESPONSE_BYTES,
@@ -1520,5 +1558,315 @@ describe("invite links", () => {
 
     expect(invite.link).toBe(`https://sync.example.com/join/${invite.code}`);
     expect(later.link).toBe(`https://sync.example.com/join/${later.code}`);
+  });
+});
+
+const invitationsOf = async (
+  squadsOf: ReturnType<typeof setup>["squadsOf"],
+  owner: string,
+) => (await squadsOf(owner))[0]?.invitations;
+
+const answerOf = async (res: Response) => ({
+  status: res.status,
+  headers: [...res.headers],
+  body: await res.text(),
+});
+
+const invitationExpiry = (sentAt: number) =>
+  new Date(sentAt + FRIEND_INVITATION_EXPIRY_HOURS * HOUR_MS).toISOString();
+
+const insertStaleInvitation = (
+  db: Database,
+  squadId: string,
+  invitee: string,
+  inviter: string,
+) =>
+  db.run(
+    "INSERT INTO squad_friend_invitations (squad_id, invitee_steam_id, inviter_steam_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+    [squadId, invitee, inviter, START + HOUR_MS, START],
+  );
+
+describe("friend invitations", () => {
+  it("answers the same for an account the server knows and one it has never seen", async () => {
+    const { call, createSquad, inviteFriends, revokeInvitation } = setup();
+    const { squad } = await createSquad(ALICE);
+    await call(BOB, "GET", "/v1/squads");
+    const unknown = steamId(77);
+
+    const invites = [
+      await answerOf(await inviteFriends(ALICE, squad.id, [BOB])),
+      await answerOf(await inviteFriends(ALICE, squad.id, [unknown])),
+    ];
+    expect(invites[0]?.status).toBe(204);
+    expect(invites[1]).toEqual(invites[0]);
+
+    const revokes = [
+      await answerOf(await revokeInvitation(ALICE, squad.id, BOB)),
+      await answerOf(await revokeInvitation(ALICE, squad.id, unknown)),
+    ];
+    expect(revokes[0]?.status).toBe(204);
+    expect(revokes[1]).toEqual(revokes[0]);
+  });
+
+  it("lets an unlisted account without a squad list, decline and accept invitations in closed mode, and nothing else", async () => {
+    const {
+      advance,
+      call,
+      createSquad,
+      inviteFriends,
+      incoming,
+      accept,
+      decline,
+    } = setup();
+    const first = await createSquad(ALICE);
+    const second = await createSquad(BOB);
+    await call(ALICE, "PUT", "/v1/me", { displayName: "Alice" });
+    await inviteFriends(ALICE, first.squad.id, [UNLISTED]);
+    advance(1);
+    await inviteFriends(BOB, second.squad.id, [UNLISTED]);
+
+    expect((await call(UNLISTED, "GET", "/v1/squads")).status).toBe(403);
+    expect((await call(UNLISTED, "GET", "/v1/invitationsX")).status).toBe(403);
+    expect((await call(UNLISTED, "POST", "/v1/invitations")).status).toBe(403);
+    expect(await incoming(UNLISTED)).toEqual([
+      {
+        squadId: first.squad.id,
+        squadName: "Squad",
+        inviterSteamId: ALICE,
+        inviterDisplayName: "Alice",
+        memberCount: 1,
+        expiresAt: invitationExpiry(START),
+      },
+      {
+        squadId: second.squad.id,
+        squadName: "Squad",
+        inviterSteamId: BOB,
+        inviterDisplayName: null,
+        memberCount: 1,
+        expiresAt: invitationExpiry(START + 1),
+      },
+    ]);
+
+    expect((await decline(UNLISTED, second.squad.id)).status).toBe(204);
+    const accepted = await accept(UNLISTED, first.squad.id);
+    expect(accepted.status).toBe(200);
+    expect(
+      squadSchema
+        .parse(await accepted.json())
+        .members.map((member) => member.steamId),
+    ).toEqual([ALICE, UNLISTED]);
+    expect((await call(UNLISTED, "GET", "/v1/squads")).status).toBe(200);
+    expect(await incoming(UNLISTED)).toEqual([]);
+  });
+
+  it("stores an invitation for an account refused in strict mode, which cannot read it", async () => {
+    const { call, createSquad, inviteFriends } = setup("strict");
+    const { squad } = await createSquad(ALICE);
+    expect((await inviteFriends(ALICE, squad.id, [UNLISTED])).status).toBe(204);
+    expect((await call(UNLISTED, "GET", "/v1/invitations")).status).toBe(403);
+  });
+
+  it("skips the owner and members, and ignores repeated ids", async () => {
+    const { createSquad, join, inviteFriends, squadsOf } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+
+    await inviteFriends(ALICE, squad.id, [ALICE, BOB, CAROL, CAROL]);
+    expect(await invitationsOf(squadsOf, ALICE)).toEqual([
+      { steamId: CAROL, expiresAt: invitationExpiry(START) },
+    ]);
+  });
+
+  it("shows the owner a declined invitation exactly as one not answered yet", async () => {
+    const scene = setup();
+    const { advance, inviteFriends, revokeInvitation, incoming, squadsOf } =
+      scene;
+    const { squad } = await scene.createSquad(ALICE);
+    await inviteFriends(ALICE, squad.id, [BOB, CAROL]);
+    const pending = await invitationsOf(squadsOf, ALICE);
+    expect(pending).toEqual([
+      { steamId: BOB, expiresAt: invitationExpiry(START) },
+      { steamId: CAROL, expiresAt: invitationExpiry(START) },
+    ]);
+
+    expect((await scene.decline(BOB, squad.id)).status).toBe(204);
+    expect(await incoming(BOB)).toEqual([]);
+    expect(await incoming(CAROL)).toHaveLength(1);
+    expect(await invitationsOf(squadsOf, ALICE)).toEqual(pending);
+
+    advance(HOUR_MS);
+    await inviteFriends(ALICE, squad.id, [CAROL, BOB]);
+    expect(await invitationsOf(squadsOf, ALICE)).toEqual(pending);
+    expect(await incoming(BOB)).toEqual([]);
+
+    advance(HOUR_MS);
+    await revokeInvitation(ALICE, squad.id, BOB);
+    await revokeInvitation(ALICE, squad.id, CAROL);
+    expect(await invitationsOf(squadsOf, ALICE)).toEqual([]);
+    expect(await incoming(CAROL)).toEqual([]);
+
+    advance(HOUR_MS);
+    await inviteFriends(ALICE, squad.id, [CAROL, BOB]);
+    const resent = invitationExpiry(START + 3 * HOUR_MS);
+    expect(await invitationsOf(squadsOf, ALICE)).toEqual([
+      { steamId: BOB, expiresAt: resent },
+      { steamId: CAROL, expiresAt: resent },
+    ]);
+    expect(await incoming(BOB)).toEqual([]);
+    expect(
+      (await incoming(CAROL)).map((invitation) => invitation.expiresAt),
+    ).toEqual([resent]);
+  });
+
+  it("purges invitations once they expire", async () => {
+    const scene = setup();
+    const { squad } = await scene.createSquad(ALICE);
+    await scene.inviteFriends(ALICE, squad.id, [BOB]);
+
+    scene.advance(FRIEND_INVITATION_EXPIRY_HOURS * HOUR_MS);
+    expect(await scene.incoming(BOB)).toEqual([]);
+    expect(await invitationsOf(scene.squadsOf, ALICE)).toEqual([]);
+    expect(countRows(scene.db, "squad_friend_invitations")).toBe(0);
+  });
+
+  it("hides an expired invitation the purge could not delete", async () => {
+    const scene = setup();
+    const { squad } = await scene.createSquad(ALICE);
+    await scene.inviteFriends(ALICE, squad.id, [BOB]);
+
+    scene.advance(FRIEND_INVITATION_EXPIRY_HOURS * HOUR_MS);
+    scene.db.run("PRAGMA query_only = ON");
+    expect(await scene.incoming(BOB)).toEqual([]);
+    expect(await invitationsOf(scene.squadsOf, ALICE)).toEqual([]);
+    const accepted = await scene.accept(BOB, squad.id);
+    expect(accepted.status).toBe(404);
+    expect(await accepted.json()).toEqual(
+      expect.objectContaining({ error: expect.any(String) }),
+    );
+    scene.db.run("PRAGMA query_only = OFF");
+    expect(countRows(scene.db, "squad_friend_invitations")).toBe(1);
+  });
+
+  it("caps the invitations the owner sees per squad", async () => {
+    const { createSquad, inviteFriends, revokeInvitation } = setup();
+    const { squad } = await createSquad(ALICE);
+    const twenty = Array.from({ length: MAX_SQUAD_MEMBERS }, (_, invitee) =>
+      steamId(300 + invitee),
+    );
+
+    expect((await inviteFriends(ALICE, squad.id, twenty)).status).toBe(204);
+    expect((await inviteFriends(ALICE, squad.id, [BOB])).status).toBe(409);
+    expect(
+      (await inviteFriends(ALICE, squad.id, twenty.slice(0, 1))).status,
+    ).toBe(204);
+    await revokeInvitation(ALICE, squad.id, steamId(300));
+    expect((await inviteFriends(ALICE, squad.id, [BOB])).status).toBe(204);
+  });
+
+  it("throttles invited ids per owner until the window passes", async () => {
+    const { advance, createSquad, inviteFriends } = setup();
+    const first = await createSquad(ALICE);
+    const second = await createSquad(ALICE);
+    const third = await createSquad(ALICE);
+    const twenty = (from: number) =>
+      Array.from({ length: 20 }, (_, invitee) => steamId(from + invitee));
+
+    expect(
+      (await inviteFriends(ALICE, first.squad.id, twenty(300))).status,
+    ).toBe(204);
+    expect(
+      (await inviteFriends(ALICE, second.squad.id, twenty(400))).status,
+    ).toBe(204);
+    expect((await inviteFriends(ALICE, third.squad.id, [BOB])).status).toBe(
+      429,
+    );
+
+    advance(HOUR_MS);
+    expect((await inviteFriends(ALICE, third.squad.id, [BOB])).status).toBe(
+      204,
+    );
+  });
+
+  it("applies the squad size and squads-per-account caps on accept, keeping the invitation", async () => {
+    const { createSquad, join, inviteFriends, incoming, accept } = setup();
+    const full = await createSquad(ALICE);
+    await inviteFriends(ALICE, full.squad.id, [BOB]);
+    for (let member = 1; member < MAX_SQUAD_MEMBERS; member++) {
+      await join(steamId(100 + member), full.invite.code);
+    }
+    expect((await accept(BOB, full.squad.id)).status).toBe(409);
+    expect(await incoming(BOB)).toHaveLength(1);
+
+    const open = await createSquad(ALICE);
+    await inviteFriends(ALICE, open.squad.id, [CAROL]);
+    for (let squad = 0; squad < MAX_SQUADS_PER_USER; squad++) {
+      await createSquad(CAROL);
+    }
+    expect((await accept(CAROL, open.squad.id)).status).toBe(409);
+  });
+
+  it("keeps the owner routes to the owner", async () => {
+    const { createSquad, join, inviteFriends, revokeInvitation } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await inviteFriends(ALICE, squad.id, [UNLISTED]);
+
+    expect((await inviteFriends(BOB, squad.id, [CAROL])).status).toBe(403);
+    expect((await revokeInvitation(BOB, squad.id, UNLISTED)).status).toBe(403);
+    expect((await inviteFriends(CAROL, squad.id, [UNLISTED])).status).toBe(404);
+    expect((await revokeInvitation(CAROL, squad.id, UNLISTED)).status).toBe(
+      404,
+    );
+  });
+
+  it("lists invitations in the squad only for its owner", async () => {
+    const { createSquad, join, squadsOf } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    expect(squad.invitations).toEqual([]);
+    const joined = await join(BOB, invite.code);
+
+    expect(await invitationsOf(squadsOf, ALICE)).toEqual([]);
+    expect(squadSchema.parse(await joined.json())).not.toHaveProperty(
+      "invitations",
+    );
+    expect((await squadsOf(BOB))[0]).not.toHaveProperty("invitations");
+  });
+
+  it("drops an invitation once its invitee joins by code, and accepts a stale one as already joined", async () => {
+    const { createSquad, db, join, inviteFriends, incoming, accept } = setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await inviteFriends(ALICE, squad.id, [BOB]);
+
+    await join(BOB, invite.code);
+    expect(countRows(db, "squad_friend_invitations")).toBe(0);
+
+    insertStaleInvitation(db, squad.id, BOB, ALICE);
+    expect(await incoming(BOB)).toEqual([]);
+    const accepted = await accept(BOB, squad.id);
+    expect(accepted.status).toBe(200);
+    expect(squadSchema.parse(await accepted.json()).id).toBe(squad.id);
+    expect(countRows(db, "squad_friend_invitations")).toBe(0);
+  });
+
+  it("drops invitations sent by an owner who leaves, those to a kicked member, and all with the squad", async () => {
+    const { call, createSquad, db, join, inviteFriends, incoming, squadsOf } =
+      setup();
+    const { squad, invite } = await createSquad(ALICE);
+    await join(BOB, invite.code);
+    await inviteFriends(ALICE, squad.id, [CAROL]);
+
+    await call(ALICE, "POST", `/v1/squads/${squad.id}/leave`);
+    expect(await incoming(CAROL)).toEqual([]);
+    expect(await invitationsOf(squadsOf, BOB)).toEqual([]);
+
+    await join(CAROL, invite.code);
+    insertStaleInvitation(db, squad.id, CAROL, BOB);
+    await call(BOB, "DELETE", `/v1/squads/${squad.id}/members/${CAROL}`);
+    expect(countRows(db, "squad_friend_invitations")).toBe(0);
+
+    await inviteFriends(BOB, squad.id, [CAROL]);
+    expect(countRows(db, "squad_friend_invitations")).toBe(1);
+    await call(BOB, "DELETE", `/v1/squads/${squad.id}`);
+    expect(countRows(db, "squad_friend_invitations")).toBe(0);
   });
 });

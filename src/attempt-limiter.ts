@@ -25,13 +25,13 @@ export const createAttemptLimiter = (maxAttempts: number, windowMs: number) => {
           window.attempts >= maxAttempts
         );
       }),
-    record: (keys: readonly string[], now: number): void => {
+    record: (keys: readonly string[], now: number, attempts = 1): void => {
       for (const key of keys) {
         const window = windows.get(key);
         if (window && window.resetAt > now) {
-          window.attempts += 1;
+          window.attempts += attempts;
         } else {
-          windows.set(key, { attempts: 1, resetAt: now + windowMs });
+          windows.set(key, { attempts, resetAt: now + windowMs });
         }
       }
       if (windows.size > MAX_TRACKED_KEYS) pruneExpired(now);

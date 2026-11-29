@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { ForbiddenError, NotFoundError, RateLimitError } from "../errors";
 import {
   addSquadPickInputSchema,
+  createFriendInvitationsInputSchema,
   createInviteInputSchema,
   createSquadInputSchema,
   joinSquadInputSchema,
@@ -16,12 +17,14 @@ import {
   deleteSquad,
   getSquad,
   insertInvite,
+  inviteFriends,
   joinSquad,
   kickMember,
   leaveSquad,
   listSquads,
   removeSquadPick,
   requireOwnership,
+  revokeFriendInvitation,
   setSharesSkins,
 } from "../db/squads";
 import { type AppEnv, parseJsonBody } from "../http";
@@ -33,6 +36,7 @@ const MAX_FAILED_JOINS = 10;
 const FAILED_JOIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_PICK_ADDS = 10;
 const PICK_ADD_WINDOW_MS = 10 * 60 * 1000;
+const MAX_INVITED_IDS = 40;
 
 const newInvite = (
   publicUrl: string,
@@ -65,6 +69,7 @@ export const createSquadRoutes = (
     FAILED_JOIN_WINDOW_MS,
   );
   const pickAdds = createAttemptLimiter(MAX_PICK_ADDS, PICK_ADD_WINDOW_MS);
+  const invitedIds = createAttemptLimiter(MAX_INVITED_IDS, HOUR_MS);
 
   return new Hono<AppEnv>()
     .get("/", (c) => c.json(listSquads(db, c.get("steamId"), clock())))
@@ -168,6 +173,30 @@ export const createSquadRoutes = (
         c.req.param("id"),
         c.get("steamId"),
         c.req.param("remoteId"),
+      );
+      return c.body(null, 204);
+    })
+    .post("/:id/invitations", async (c) => {
+      const steamId = c.get("steamId");
+      const now = clock();
+      const keys = [`steam:${steamId}`];
+      if (invitedIds.isBlocked(keys, now)) throw new RateLimitError();
+
+      const { steamIds } = await parseJsonBody(
+        c,
+        createFriendInvitationsInputSchema,
+      );
+      invitedIds.record(keys, now, steamIds.length);
+      inviteFriends(db, c.req.param("id"), steamId, steamIds, now);
+      return c.body(null, 204);
+    })
+    .delete("/:id/invitations/:steamId", (c) => {
+      revokeFriendInvitation(
+        db,
+        c.req.param("id"),
+        c.get("steamId"),
+        c.req.param("steamId"),
+        clock(),
       );
       return c.body(null, 204);
     });
