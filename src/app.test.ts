@@ -630,6 +630,26 @@ describe("picks", () => {
     expect((await addPick(ALICE, squad.id, "12")).status).toBe(201);
   });
 
+  it("counts only adds that put a new pick in the squad", async () => {
+    const { addPick, call, squad } = await pickScene();
+    expect((await addPick(ALICE, squad.id, "1")).status).toBe(201);
+    for (let retry = 0; retry < 10; retry++) {
+      expect((await addPick(ALICE, squad.id, "1")).status).toBe(201);
+      expect(
+        (
+          await call(ALICE, "POST", `/v1/squads/${squad.id}/picks`, {
+            remoteId: "",
+            note: null,
+          })
+        ).status,
+      ).toBe(400);
+    }
+    for (let pick = 2; pick <= 10; pick++) {
+      expect((await addPick(ALICE, squad.id, String(pick))).status).toBe(201);
+    }
+    expect((await addPick(ALICE, squad.id, "11")).status).toBe(429);
+  });
+
   it("lets the adder and the owner remove a pick, and no other member", async () => {
     const { addPick, call, squadsOf, squad } = await pickScene();
     await addPick(BOB, squad.id, "1");
@@ -1768,23 +1788,48 @@ describe("friend invitations", () => {
     const first = await createSquad(ALICE);
     const second = await createSquad(ALICE);
     const third = await createSquad(ALICE);
-    const twenty = (from: number) =>
-      Array.from({ length: 20 }, (_, invitee) => steamId(from + invitee));
+    const ids = (from: number, length: number) =>
+      Array.from({ length }, (_, invitee) => steamId(from + invitee));
 
     expect(
-      (await inviteFriends(ALICE, first.squad.id, twenty(300))).status,
+      (await inviteFriends(ALICE, first.squad.id, ids(300, 20))).status,
     ).toBe(204);
     expect(
-      (await inviteFriends(ALICE, second.squad.id, twenty(400))).status,
+      (await inviteFriends(ALICE, second.squad.id, ids(400, 19))).status,
     ).toBe(204);
+    expect(
+      (await inviteFriends(ALICE, third.squad.id, [BOB, CAROL])).status,
+    ).toBe(429);
     expect((await inviteFriends(ALICE, third.squad.id, [BOB])).status).toBe(
+      204,
+    );
+    expect((await inviteFriends(ALICE, third.squad.id, [CAROL])).status).toBe(
       429,
     );
 
     advance(HOUR_MS);
-    expect((await inviteFriends(ALICE, third.squad.id, [BOB])).status).toBe(
+    expect((await inviteFriends(ALICE, third.squad.id, [CAROL])).status).toBe(
       204,
     );
+  });
+
+  it("lists at most fifty incoming invitations, oldest first", async () => {
+    const { createSquad, db, incoming } = setup();
+    await createSquad(ALICE);
+    for (let squad = 0; squad < 51; squad++) {
+      const squadId = `flood-${String(squad).padStart(2, "0")}`;
+      db.run(
+        "INSERT INTO squads (id, name, owner_steam_id, expires_at, created_at) VALUES (?, 'Flood', ?, NULL, ?)",
+        [squadId, ALICE, START],
+      );
+      db.run(
+        "INSERT INTO squad_friend_invitations (squad_id, invitee_steam_id, inviter_steam_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+        [squadId, BOB, ALICE, START + HOUR_MS, START + squad],
+      );
+    }
+    const listed = await incoming(BOB);
+    expect(listed).toHaveLength(50);
+    expect(listed[0]?.squadId).toBe("flood-00");
   });
 
   it("applies the squad size and squads-per-account caps on accept, keeping the invitation", async () => {

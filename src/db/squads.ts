@@ -81,6 +81,7 @@ interface NewInvite {
 
 const SEEN_WRITE_INTERVAL_MS = 30_000;
 const MAX_LIVE_INVITES_PER_SQUAD = 10;
+const MAX_INCOMING_INVITATIONS = 50;
 const IN_GAME_TTL_MS = 3 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -436,7 +437,7 @@ export const addSquadPick = (
   steamId: string,
   { remoteId, note }: AddSquadPickInput,
   now: number,
-): void =>
+): boolean =>
   db.transaction(() => {
     requireMembership(db, squadId, steamId);
     const exists = db
@@ -444,7 +445,7 @@ export const addSquadPick = (
         "SELECT remote_id FROM squad_picks WHERE squad_id = ? AND remote_id = ?",
       )
       .get(squadId, remoteId);
-    if (exists) return;
+    if (exists) return false;
     const row = db
       .query<{ count: number }, [string]>(
         "SELECT COUNT(*) AS count FROM squad_picks WHERE squad_id = ?",
@@ -459,6 +460,7 @@ export const addSquadPick = (
       "INSERT INTO squad_picks (squad_id, remote_id, added_by, note, added_at) VALUES (?, ?, ?, ?, ?)",
       [squadId, remoteId, steamId, note || null, now],
     );
+    return true;
   })();
 
 export const removeSquadPick = (
@@ -577,7 +579,8 @@ export const listIncomingInvitations = (
        LEFT JOIN users u ON u.steam_id = i.inviter_steam_id
        WHERE i.invitee_steam_id = ?1 AND i.declined_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?2
          AND NOT EXISTS (SELECT 1 FROM squad_members m WHERE m.squad_id = i.squad_id AND m.steam_id = ?1)
-       ORDER BY i.created_at, i.squad_id`,
+       ORDER BY i.created_at, i.squad_id
+       LIMIT ${MAX_INCOMING_INVITATIONS}`,
     )
     .all(steamId, now)
     .map((row) => ({

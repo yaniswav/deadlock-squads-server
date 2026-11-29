@@ -160,11 +160,12 @@ export const createSquadRoutes = (
       const now = clock();
       const keys = [`steam:${steamId}`];
       if (pickAdds.isBlocked(keys, now)) throw new RateLimitError();
-      pickAdds.record(keys, now);
 
       const pick = await parseJsonBody(c, addSquadPickInputSchema);
       const squadId = c.req.param("id");
-      addSquadPick(db, squadId, steamId, pick, now);
+      if (addSquadPick(db, squadId, steamId, pick, now)) {
+        pickAdds.record(keys, now);
+      }
       return c.json(getSquad(db, steamId, squadId, now), 201);
     })
     .delete("/:id/picks/:remoteId", (c) => {
@@ -180,12 +181,13 @@ export const createSquadRoutes = (
       const steamId = c.get("steamId");
       const now = clock();
       const keys = [`steam:${steamId}`];
-      if (invitedIds.isBlocked(keys, now)) throw new RateLimitError();
-
       const { steamIds } = await parseJsonBody(
         c,
         createFriendInvitationsInputSchema,
       );
+      if (invitedIds.isBlocked(keys, now, steamIds.length)) {
+        throw new RateLimitError();
+      }
       invitedIds.record(keys, now, steamIds.length);
       inviteFriends(db, c.req.param("id"), steamId, steamIds, now);
       return c.body(null, 204);

@@ -5,7 +5,7 @@ interface AttemptWindow {
 
 const MAX_TRACKED_KEYS = 10_000;
 
-/** Counts attempts per key in fixed windows; a key is blocked once it reaches `maxAttempts`. */
+/** Counts attempts per key in fixed windows; a key is blocked when `cost` more attempts would pass `maxAttempts`. */
 export const createAttemptLimiter = (maxAttempts: number, windowMs: number) => {
   const windows = new Map<string, AttemptWindow>();
 
@@ -16,13 +16,13 @@ export const createAttemptLimiter = (maxAttempts: number, windowMs: number) => {
   };
 
   return {
-    isBlocked: (keys: readonly string[], now: number): boolean =>
+    isBlocked: (keys: readonly string[], now: number, cost = 1): boolean =>
       keys.some((key) => {
         const window = windows.get(key);
         return (
           window !== undefined &&
           window.resetAt > now &&
-          window.attempts >= maxAttempts
+          window.attempts + cost > maxAttempts
         );
       }),
     record: (keys: readonly string[], now: number, attempts = 1): void => {
