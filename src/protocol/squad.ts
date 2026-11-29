@@ -140,9 +140,19 @@ export const MAX_PICK_NOTE_LENGTH = 140;
 /** A catalog mod id: `123` for mods, `snd-123` for sounds. */
 export const pickRemoteIdSchema = z.string().regex(/^(snd-)?[1-9]\d{0,11}$/);
 
+/** An empty note is stored as no note. */
+const pickNoteSchema = z.string().trim().max(MAX_PICK_NOTE_LENGTH).nullable();
+
 export const addSquadPickInputSchema = z.object({
   remoteId: pickRemoteIdSchema,
-  note: z.string().trim().max(MAX_PICK_NOTE_LENGTH).nullable(),
+  note: pickNoteSchema,
+});
+
+export const updateSquadPickInputSchema = z.object({ note: pickNoteSchema });
+
+/** The caller uses exactly these picks of the squad; ids that are not picks of it are ignored. */
+export const setPickUsesInputSchema = z.object({
+  enabledRemoteIds: z.array(pickRemoteIdSchema).max(MAX_SQUAD_PICKS),
 });
 
 /** A mod a member recommends to the squad; installing it is always manual. */
@@ -151,6 +161,8 @@ export const squadPickSchema = z.object({
   note: z.string().nullable(),
   addedBy: steamId64Schema,
   addedAt: z.string(),
+  /** Members who share skins in the squad and have the mod enabled; absent from older servers. */
+  usedBy: z.array(steamId64Schema).optional(),
 });
 
 export const FRIEND_INVITATION_EXPIRY_HOURS = 24 * 7;
@@ -214,6 +226,8 @@ export type GameActivity = z.infer<typeof gameActivitySchema>;
 export type SquadInvite = z.infer<typeof squadInviteSchema>;
 export type SquadMember = z.infer<typeof squadMemberSchema>;
 export type AddSquadPickInput = z.infer<typeof addSquadPickInputSchema>;
+export type UpdateSquadPickInput = z.infer<typeof updateSquadPickInputSchema>;
+export type SetPickUsesInput = z.infer<typeof setPickUsesInputSchema>;
 export type SquadPick = z.infer<typeof squadPickSchema>;
 export type CreateFriendInvitationsInput = z.infer<
   typeof createFriendInvitationsInputSchema

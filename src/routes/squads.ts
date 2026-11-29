@@ -7,7 +7,9 @@ import {
   createSquadInputSchema,
   joinSquadInputSchema,
   type SquadInvite,
+  setPickUsesInputSchema,
   updateSquadMembershipInputSchema,
+  updateSquadPickInputSchema,
 } from "../protocol";
 import { Hono } from "hono";
 import { createAttemptLimiter } from "../attempt-limiter";
@@ -25,7 +27,9 @@ import {
   removeSquadPick,
   requireOwnership,
   revokeFriendInvitation,
+  setPickUses,
   setSharesSkins,
+  updateSquadPickNote,
 } from "../db/squads";
 import { type AppEnv, parseJsonBody } from "../http";
 import { generateInviteCode, hashSecret } from "../secrets";
@@ -36,6 +40,7 @@ const MAX_FAILED_JOINS = 10;
 const FAILED_JOIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_PICK_ADDS = 10;
 const PICK_ADD_WINDOW_MS = 10 * 60 * 1000;
+const MAX_PICK_USE_REPORTS = 30;
 const MAX_INVITED_IDS = 40;
 
 const newInvite = (
@@ -69,6 +74,11 @@ export const createSquadRoutes = (
     FAILED_JOIN_WINDOW_MS,
   );
   const pickAdds = createAttemptLimiter(MAX_PICK_ADDS, PICK_ADD_WINDOW_MS);
+  const noteEdits = createAttemptLimiter(MAX_PICK_ADDS, PICK_ADD_WINDOW_MS);
+  const pickUses = createAttemptLimiter(
+    MAX_PICK_USE_REPORTS,
+    PICK_ADD_WINDOW_MS,
+  );
   const invitedIds = createAttemptLimiter(MAX_INVITED_IDS, HOUR_MS);
 
   return new Hono<AppEnv>()
@@ -167,6 +177,38 @@ export const createSquadRoutes = (
         pickAdds.record(keys, now);
       }
       return c.json(getSquad(db, steamId, squadId, now), 201);
+    })
+    .put("/:id/picks/uses", async (c) => {
+      const steamId = c.get("steamId");
+      const squadId = c.req.param("id");
+      const now = clock();
+      const keys = [`steam:${steamId}:${squadId}`];
+      if (pickUses.isBlocked(keys, now)) throw new RateLimitError();
+
+      const { enabledRemoteIds } = await parseJsonBody(
+        c,
+        setPickUsesInputSchema,
+      );
+      setPickUses(db, squadId, steamId, enabledRemoteIds, now);
+      pickUses.record(keys, now);
+      return c.body(null, 204);
+    })
+    .patch("/:id/picks/:remoteId", async (c) => {
+      const steamId = c.get("steamId");
+      const now = clock();
+      const keys = [`steam:${steamId}`];
+      if (noteEdits.isBlocked(keys, now)) throw new RateLimitError();
+
+      const input = await parseJsonBody(c, updateSquadPickInputSchema);
+      updateSquadPickNote(
+        db,
+        c.req.param("id"),
+        steamId,
+        c.req.param("remoteId"),
+        input,
+      );
+      noteEdits.record(keys, now);
+      return c.body(null, 204);
     })
     .delete("/:id/picks/:remoteId", (c) => {
       removeSquadPick(

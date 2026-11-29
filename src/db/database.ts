@@ -118,6 +118,18 @@ const migrations: readonly string[] = [
   CREATE INDEX IF NOT EXISTS squad_friend_invitations_invitee ON squad_friend_invitations(invitee_steam_id);
   CREATE INDEX IF NOT EXISTS squad_friend_invitations_expires_at ON squad_friend_invitations(expires_at);
   `,
+  `
+  CREATE TABLE IF NOT EXISTS squad_pick_users (
+    squad_id TEXT NOT NULL,
+    remote_id TEXT NOT NULL,
+    steam_id TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (squad_id, remote_id, steam_id),
+    FOREIGN KEY (squad_id, remote_id) REFERENCES squad_picks(squad_id, remote_id) ON DELETE CASCADE,
+    FOREIGN KEY (squad_id, steam_id) REFERENCES squad_members(squad_id, steam_id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS squad_pick_users_member ON squad_pick_users(squad_id, steam_id);
+  `,
 ];
 
 export const migrate = (db: Database): void => {

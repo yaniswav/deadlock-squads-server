@@ -20,6 +20,7 @@ import {
   type Squad,
   type SquadMember,
   type UpdateProfileInput,
+  type UpdateSquadPickInput,
   type UpdateStatusInput,
 } from "../protocol";
 import { type LoadoutRow, toOwnLoadout } from "./loadouts";
@@ -56,6 +57,12 @@ interface PickRow {
   added_by: string;
   note: string | null;
   added_at: number;
+}
+
+interface PickUserRow {
+  squad_id: string;
+  remote_id: string;
+  steam_id: string;
 }
 
 interface FriendInvitationRow {
@@ -463,6 +470,26 @@ export const addSquadPick = (
     return true;
   })();
 
+const requirePickManager = (
+  db: Database,
+  squadId: string,
+  steamId: string,
+  remoteId: string,
+): void => {
+  const squad = requireMembership(db, squadId, steamId);
+  const pick = db
+    .query<{ added_by: string }, [string, string]>(
+      "SELECT added_by FROM squad_picks WHERE squad_id = ? AND remote_id = ?",
+    )
+    .get(squadId, remoteId);
+  if (!pick) throw new NotFoundError("Pick not found");
+  if (pick.added_by !== steamId && squad.owner_steam_id !== steamId) {
+    throw new ForbiddenError(
+      "Only the member who added it or the owner can change a pick",
+    );
+  }
+};
+
 export const removeSquadPick = (
   db: Database,
   squadId: string,
@@ -470,22 +497,49 @@ export const removeSquadPick = (
   remoteId: string,
 ): void =>
   db.transaction(() => {
-    const squad = requireMembership(db, squadId, steamId);
-    const pick = db
-      .query<{ added_by: string }, [string, string]>(
-        "SELECT added_by FROM squad_picks WHERE squad_id = ? AND remote_id = ?",
-      )
-      .get(squadId, remoteId);
-    if (!pick) throw new NotFoundError("Pick not found");
-    if (pick.added_by !== steamId && squad.owner_steam_id !== steamId) {
-      throw new ForbiddenError(
-        "Only the member who added it or the owner can remove a pick",
-      );
-    }
+    requirePickManager(db, squadId, steamId, remoteId);
     db.run("DELETE FROM squad_picks WHERE squad_id = ? AND remote_id = ?", [
       squadId,
       remoteId,
     ]);
+  })();
+
+export const updateSquadPickNote = (
+  db: Database,
+  squadId: string,
+  steamId: string,
+  remoteId: string,
+  { note }: UpdateSquadPickInput,
+): void =>
+  db.transaction(() => {
+    requirePickManager(db, squadId, steamId, remoteId);
+    db.run(
+      "UPDATE squad_picks SET note = ? WHERE squad_id = ? AND remote_id = ?",
+      [note || null, squadId, remoteId],
+    );
+  })();
+
+/** Replaces the picks of the squad the caller uses; ids that are not picks of the squad are skipped. */
+export const setPickUses = (
+  db: Database,
+  squadId: string,
+  steamId: string,
+  remoteIds: readonly string[],
+  now: number,
+): void =>
+  db.transaction(() => {
+    requireMembership(db, squadId, steamId);
+    db.run("DELETE FROM squad_pick_users WHERE squad_id = ? AND steam_id = ?", [
+      squadId,
+      steamId,
+    ]);
+    for (const remoteId of new Set(remoteIds)) {
+      db.run(
+        `INSERT INTO squad_pick_users (squad_id, remote_id, steam_id, updated_at)
+         SELECT squad_id, remote_id, ?, ? FROM squad_picks WHERE squad_id = ? AND remote_id = ?`,
+        [steamId, now, squadId, remoteId],
+      );
+    }
   })();
 
 /**
@@ -717,6 +771,20 @@ export const listSquads = (
       .all(params),
     (pick) => pick.squad_id,
   );
+  // Members who stopped sharing skins in the squad are left out, like their loadouts.
+  const pickUsers = Map.groupBy(
+    db
+      .query<PickUserRow, typeof params>(
+        `SELECT u.squad_id, u.remote_id, u.steam_id
+         FROM squad_members me
+         JOIN squad_pick_users u ON u.squad_id = me.squad_id
+         JOIN squad_members m ON m.squad_id = u.squad_id AND m.steam_id = u.steam_id AND m.shares_skins = 1
+         WHERE me.steam_id = $steamId AND ($squadId IS NULL OR me.squad_id = $squadId)
+         ORDER BY u.steam_id`,
+      )
+      .all(params),
+    (user) => `${user.squad_id}:${user.remote_id}`,
+  );
   const invitations = Map.groupBy(
     db
       .query<FriendInvitationRow, typeof params & { now: number }>(
@@ -765,6 +833,9 @@ export const listSquads = (
       note: pick.note,
       addedBy: pick.added_by,
       addedAt: toIso(pick.added_at),
+      usedBy: (pickUsers.get(`${squad.id}:${pick.remote_id}`) ?? []).map(
+        (user) => user.steam_id,
+      ),
     })),
     invitations:
       squad.owner_steam_id === steamId

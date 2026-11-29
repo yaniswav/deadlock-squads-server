@@ -14,9 +14,11 @@ import {
   type LoadoutHero,
   type LoadoutMod,
   type PublishLoadoutInput,
+  type SetPickUsesInput,
   type UpdateProfileInput,
   type UpdateStatusInput,
   type UpdateSquadMembershipInput,
+  type UpdateSquadPickInput,
   MAX_LOADOUT_BYTES,
   MAX_MAIN_HEROES,
   MAX_PICK_NOTE_LENGTH,
@@ -49,6 +51,8 @@ type RequestBody =
   | UpdateStatusInput
   | PublishLoadoutInput
   | AddSquadPickInput
+  | UpdateSquadPickInput
+  | SetPickUsesInput
   | CreateFriendInvitationsInput;
 
 const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
@@ -126,6 +130,23 @@ const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
     note: string | null = null,
   ) => call(caller, "POST", `/v1/squads/${squadId}/picks`, { remoteId, note });
 
+  const usePicks = (
+    caller: string,
+    squadId: string,
+    enabledRemoteIds: string[],
+  ) =>
+    call(caller, "PUT", `/v1/squads/${squadId}/picks/uses`, {
+      enabledRemoteIds,
+    });
+
+  const editNote = (
+    caller: string,
+    squadId: string,
+    remoteId: string,
+    note: string | null,
+  ) =>
+    call(caller, "PATCH", `/v1/squads/${squadId}/picks/${remoteId}`, { note });
+
   const inviteFriends = (owner: string, squadId: string, steamIds: string[]) =>
     call(owner, "POST", `/v1/squads/${squadId}/invitations`, { steamIds });
 
@@ -155,6 +176,8 @@ const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
     squadsOf,
     publish,
     addPick,
+    usePicks,
+    editNote,
     inviteFriends,
     revokeInvitation,
     incoming,
@@ -555,6 +578,7 @@ describe("picks", () => {
         note: "Great on Haze",
         addedBy: BOB,
         addedAt: new Date(START).toISOString(),
+        usedBy: [],
       },
     ];
     expect(squadSchema.parse(await added.json()).picks).toEqual(expected);
@@ -606,6 +630,7 @@ describe("picks", () => {
         note: "first",
         addedBy: ALICE,
         addedAt: new Date(START).toISOString(),
+        usedBy: [],
       },
     ]);
 
@@ -693,6 +718,179 @@ describe("picks", () => {
   });
 });
 
+const usersSeenBy = async (
+  squadsOf: ReturnType<typeof setup>["squadsOf"],
+  viewer: string,
+) =>
+  Object.fromEntries(
+    ((await squadsOf(viewer))[0]?.picks ?? []).map((pick) => [
+      pick.remoteId,
+      pick.usedBy,
+    ]),
+  );
+
+describe("pick users", () => {
+  const usesScene = async () => {
+    const scene = setup("open");
+    const { squad, invite } = await scene.createSquad(ALICE);
+    await scene.join(BOB, invite.code);
+    await scene.join(CAROL, invite.code);
+    for (const remoteId of ["1", "2", "snd-3"]) {
+      await scene.addPick(ALICE, squad.id, remoteId);
+    }
+    return { ...scene, squad };
+  };
+
+  it("replaces what the caller uses, skipping repeats and ids that are not picks, and shows it to every member", async () => {
+    const { usePicks, squadsOf, squad } = await usesScene();
+    expect((await usePicks(CAROL, squad.id, ["1", "2"])).status).toBe(204);
+    expect(
+      (await usePicks(ALICE, squad.id, ["2", "2", "snd-3", "999"])).status,
+    ).toBe(204);
+    expect((await usePicks(CAROL, squad.id, ["2"])).status).toBe(204);
+    expect((await usePicks(CAROL, squad.id, ["2"])).status).toBe(204);
+
+    const expected = { "1": [], "2": [ALICE, CAROL], "snd-3": [ALICE] };
+    for (const viewer of [ALICE, BOB, CAROL]) {
+      expect(await usersSeenBy(squadsOf, viewer)).toEqual(expected);
+    }
+
+    await usePicks(ALICE, squad.id, []);
+    expect(await usersSeenBy(squadsOf, BOB)).toEqual({
+      "1": [],
+      "2": [CAROL],
+      "snd-3": [],
+    });
+  });
+
+  it("answers 404 to a non-member and 400 to an invalid list", async () => {
+    const { db, usePicks, squad } = await usesScene();
+    expect((await usePicks(UNLISTED, squad.id, ["1"])).status).toBe(404);
+    expect((await usePicks(ALICE, "missing", ["1"])).status).toBe(404);
+    expect((await usePicks(ALICE, squad.id, ["local-1"])).status).toBe(400);
+    const tooMany = Array.from({ length: MAX_SQUAD_PICKS + 1 }, (_, index) =>
+      String(index + 1),
+    );
+    expect((await usePicks(ALICE, squad.id, tooMany)).status).toBe(400);
+    expect(countRows(db, "squad_pick_users")).toBe(0);
+  });
+
+  it("leaves out members who do not share skins in the squad until they share again", async () => {
+    const { call, usePicks, squadsOf, squad } = await usesScene();
+    await usePicks(BOB, squad.id, ["1"]);
+    await usePicks(CAROL, squad.id, ["1"]);
+    const share = (sharesSkins: boolean) =>
+      call(BOB, "PATCH", `/v1/squads/${squad.id}/me`, { sharesSkins });
+
+    await share(false);
+    for (const viewer of [ALICE, BOB]) {
+      expect((await usersSeenBy(squadsOf, viewer))["1"]).toEqual([CAROL]);
+    }
+    await share(true);
+    expect((await usersSeenBy(squadsOf, ALICE))["1"]).toEqual([BOB, CAROL]);
+  });
+
+  it("drops the users of a removed pick and of a member who leaves", async () => {
+    const { addPick, call, db, usePicks, squadsOf, squad } = await usesScene();
+    await usePicks(BOB, squad.id, ["1", "2"]);
+    await usePicks(CAROL, squad.id, ["1", "2"]);
+
+    await call(ALICE, "DELETE", `/v1/squads/${squad.id}/picks/1`);
+    await addPick(ALICE, squad.id, "1");
+    await call(CAROL, "POST", `/v1/squads/${squad.id}/leave`);
+
+    expect(await usersSeenBy(squadsOf, ALICE)).toEqual({
+      "2": [BOB],
+      "snd-3": [],
+      "1": [],
+    });
+    expect(countRows(db, "squad_pick_users")).toBe(1);
+  });
+
+  it("throttles reports per Steam account and squad until the window passes", async () => {
+    const { advance, createSquad, usePicks, squad } = await usesScene();
+    const other = await createSquad(ALICE);
+    for (let report = 0; report < 30; report++) {
+      expect((await usePicks(ALICE, squad.id, [])).status).toBe(204);
+    }
+    expect((await usePicks(ALICE, squad.id, [])).status).toBe(429);
+    expect((await usePicks(BOB, squad.id, [])).status).toBe(204);
+    expect((await usePicks(ALICE, other.squad.id, [])).status).toBe(204);
+
+    advance(PICK_WINDOW_MS);
+    expect((await usePicks(ALICE, squad.id, [])).status).toBe(204);
+  });
+});
+
+describe("pick notes", () => {
+  const noteScene = async () => {
+    const scene = setup("open");
+    const { squad, invite } = await scene.createSquad(ALICE);
+    await scene.join(BOB, invite.code);
+    await scene.join(CAROL, invite.code);
+    await scene.addPick(BOB, squad.id, "1", "first");
+    return { ...scene, squad };
+  };
+
+  const noteSeenBy = async (
+    squadsOf: ReturnType<typeof setup>["squadsOf"],
+    viewer: string,
+  ) => (await picksSeenBy(squadsOf, viewer))?.[0]?.note;
+
+  it("lets the adder and the owner change the note, and no other member", async () => {
+    const { editNote, squadsOf, squad } = await noteScene();
+    expect((await editNote(CAROL, squad.id, "1", "mine")).status).toBe(403);
+    expect(await noteSeenBy(squadsOf, ALICE)).toBe("first");
+
+    expect((await editNote(BOB, squad.id, "1", "  by Bob  ")).status).toBe(204);
+    expect(await noteSeenBy(squadsOf, CAROL)).toBe("by Bob");
+    expect((await editNote(ALICE, squad.id, "1", "by Alice")).status).toBe(204);
+    expect(await noteSeenBy(squadsOf, CAROL)).toBe("by Alice");
+    expect((await picksSeenBy(squadsOf, CAROL))?.[0]?.addedBy).toBe(BOB);
+  });
+
+  it("clears the note when it is null or blank", async () => {
+    const { editNote, squadsOf, squad } = await noteScene();
+    await editNote(BOB, squad.id, "1", "   ");
+    expect(await noteSeenBy(squadsOf, ALICE)).toBeNull();
+    await editNote(BOB, squad.id, "1", "again");
+    await editNote(BOB, squad.id, "1", null);
+    expect(await noteSeenBy(squadsOf, ALICE)).toBeNull();
+  });
+
+  it("answers 404 to a non-member or a missing pick, and 400 to a note over the limit", async () => {
+    const { editNote, squadsOf, squad } = await noteScene();
+    expect((await editNote(UNLISTED, squad.id, "1", "x")).status).toBe(404);
+    expect((await editNote(ALICE, "missing", "1", "x")).status).toBe(404);
+    expect((await editNote(ALICE, squad.id, "2", "x")).status).toBe(404);
+    expect(
+      (
+        await editNote(
+          ALICE,
+          squad.id,
+          "1",
+          "n".repeat(MAX_PICK_NOTE_LENGTH + 1),
+        )
+      ).status,
+    ).toBe(400);
+    expect(await noteSeenBy(squadsOf, ALICE)).toBe("first");
+  });
+
+  it("throttles edits per Steam account until the window passes", async () => {
+    const { advance, editNote, squad } = await noteScene();
+    for (let edit = 0; edit < 10; edit++) {
+      expect((await editNote(BOB, squad.id, "1", `edit ${edit}`)).status).toBe(
+        204,
+      );
+    }
+    expect((await editNote(BOB, squad.id, "1", "one more")).status).toBe(429);
+    expect((await editNote(ALICE, squad.id, "1", "owner")).status).toBe(204);
+
+    advance(PICK_WINDOW_MS);
+    expect((await editNote(BOB, squad.id, "1", "later")).status).toBe(204);
+  });
+});
+
 describe("caps", () => {
   it("caps squad size", async () => {
     const { createSquad, join } = setup();
@@ -735,7 +933,7 @@ describe("caps", () => {
   });
 
   it("fits the squad list within the desktop's response cap with every squad full and padded", async () => {
-    const { advance, call, join, publish, addPick, inviteFriends } =
+    const { advance, call, join, publish, addPick, usePicks, inviteFriends } =
       setup("open");
     const [caller = ALICE, ...others] = Array.from(
       { length: MAX_SQUAD_MEMBERS },
@@ -762,15 +960,22 @@ describe("caps", () => {
       for (const member of others) {
         expect((await join(member, invite.code)).status).toBe(200);
       }
-      for (let pick = 0; pick < MAX_SQUAD_PICKS; pick++) {
+      const pickIds = Array.from(
+        { length: MAX_SQUAD_PICKS },
+        (_, pick) => `snd-${900_000_000_000 + pick}`,
+      );
+      for (const [pick, remoteId] of pickIds.entries()) {
         if (pick % 10 === 0) advance(PICK_WINDOW_MS);
         const added = await addPick(
           caller,
           created.id,
-          `snd-${900_000_000_000 + pick}`,
+          remoteId,
           CONTROL_CHAR.repeat(MAX_PICK_NOTE_LENGTH),
         );
         expect(added.status).toBe(201);
+      }
+      for (const member of [caller, ...others]) {
+        expect((await usePicks(member, created.id, pickIds)).status).toBe(204);
       }
       advance(HOUR_MS);
       expect((await inviteFriends(caller, created.id, invitees)).status).toBe(
@@ -798,8 +1003,10 @@ describe("caps", () => {
     expect(members).toHaveLength(MAX_SQUADS_PER_USER * MAX_SQUAD_MEMBERS);
     expect(members.filter((member) => member.loadout === null)).toEqual([]);
     expect(members.filter((member) => member.inGame !== true)).toEqual([]);
-    expect(squads.flatMap((squad) => squad.picks ?? [])).toHaveLength(
-      MAX_SQUADS_PER_USER * MAX_SQUAD_PICKS,
+    const picks = squads.flatMap((squad) => squad.picks ?? []);
+    expect(picks).toHaveLength(MAX_SQUADS_PER_USER * MAX_SQUAD_PICKS);
+    expect(picks.flatMap((pick) => pick.usedBy ?? [])).toHaveLength(
+      MAX_SQUADS_PER_USER * MAX_SQUAD_PICKS * MAX_SQUAD_MEMBERS,
     );
     expect(squads.flatMap((squad) => squad.invitations ?? [])).toHaveLength(
       MAX_SQUADS_PER_USER * MAX_SQUAD_MEMBERS,

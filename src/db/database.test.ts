@@ -36,6 +36,7 @@ it("applies migrations once, across reopen and repeated runs", () => {
     { version: 8 },
     { version: 9 },
     { version: 10 },
+    { version: 11 },
   ]);
   expect(foreignKeys?.foreign_keys).toBe(1);
 });
@@ -104,6 +105,7 @@ it("adds the picks and friend invitation tables to a database at version 9", () 
   const legacy = new Database(path, { create: true, strict: true });
   migrate(legacy);
   legacy.run("DELETE FROM schema_migrations WHERE version >= 10");
+  legacy.run("DROP TABLE squad_pick_users");
   legacy.run("DROP TABLE squad_picks");
   legacy.run("DROP TABLE squad_friend_invitations");
   legacy.close();
@@ -120,6 +122,81 @@ it("adds the picks and friend invitation tables to a database at version 9", () 
     { name: "squad_friend_invitations" },
     { name: "squad_picks" },
   ]);
+});
+
+it("adds the pick users table to a database at version 10, keeping its picks", () => {
+  const path = join(dir, "legacy.db");
+  mkdirSync(dir, { recursive: true });
+  const legacy = new Database(path, { create: true, strict: true });
+  migrate(legacy);
+  legacy.run("DELETE FROM schema_migrations WHERE version >= 11");
+  legacy.run("DROP TABLE squad_pick_users");
+  legacy.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1)");
+  legacy.run(
+    "INSERT INTO squads (id, name, owner_steam_id, created_at) VALUES ('s', 'S', '1', 1)",
+  );
+  legacy.run(
+    "INSERT INTO squad_members (squad_id, steam_id, joined_at) VALUES ('s', '1', 1)",
+  );
+  legacy.run(
+    "INSERT INTO squad_picks (squad_id, remote_id, added_by, added_at) VALUES ('s', '10', '1', 1)",
+  );
+  legacy.close();
+
+  const db = openDatabase(path);
+  db.run(
+    "INSERT INTO squad_pick_users (squad_id, remote_id, steam_id, updated_at) VALUES ('s', '10', '1', 2)",
+  );
+  const rows = db
+    .query<{ remote_id: string }, []>(
+      "SELECT p.remote_id FROM squad_picks p JOIN squad_pick_users u USING (squad_id, remote_id)",
+    )
+    .all();
+  db.close();
+
+  expect(rows).toEqual([{ remote_id: "10" }]);
+});
+
+it("deletes pick users with the pick or the membership, so an image without the table can still remove either", () => {
+  const db = openDatabase(":memory:");
+  db.run("INSERT INTO users (steam_id, created_at) VALUES ('1', 1), ('2', 1)");
+  db.run(
+    "INSERT INTO squads (id, name, owner_steam_id, created_at) VALUES ('s', 'S', '1', 1)",
+  );
+  db.run(
+    "INSERT INTO squad_members (squad_id, steam_id, joined_at) VALUES ('s', '1', 1), ('s', '2', 1)",
+  );
+  db.run(
+    "INSERT INTO squad_picks (squad_id, remote_id, added_by, added_at) VALUES ('s', '10', '1', 1), ('s', '20', '1', 1)",
+  );
+  db.run(
+    "INSERT INTO squad_pick_users (squad_id, remote_id, steam_id, updated_at) VALUES ('s', '10', '1', 1), ('s', '10', '2', 1), ('s', '20', '2', 1)",
+  );
+  const users = () =>
+    db
+      .query<{ remote_id: string; steam_id: string }, []>(
+        "SELECT remote_id, steam_id FROM squad_pick_users ORDER BY remote_id, steam_id",
+      )
+      .all();
+
+  expect(() =>
+    db.run(
+      "INSERT INTO squad_pick_users (squad_id, remote_id, steam_id, updated_at) VALUES ('s', '30', '1', 1)",
+    ),
+  ).toThrow();
+  expect(() =>
+    db.run(
+      "INSERT INTO squad_pick_users (squad_id, remote_id, steam_id, updated_at) VALUES ('s', '20', '3', 1)",
+    ),
+  ).toThrow();
+  db.run("DELETE FROM squad_picks WHERE remote_id = '20'");
+  expect(users()).toEqual([
+    { remote_id: "10", steam_id: "1" },
+    { remote_id: "10", steam_id: "2" },
+  ]);
+  db.run("DELETE FROM squad_members WHERE steam_id = '2'");
+  expect(users()).toEqual([{ remote_id: "10", steam_id: "1" }]);
+  db.close();
 });
 
 it("adds last_seen_at to users of a database created before it", () => {
