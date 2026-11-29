@@ -519,7 +519,10 @@ export const updateSquadPickNote = (
     );
   })();
 
-/** Replaces the picks of the squad the caller uses; ids that are not picks of the squad are skipped. */
+/**
+ * Replaces the picks of the squad the caller uses; ids that are not picks of the squad are skipped,
+ * and nothing is kept while the caller does not share skins in it.
+ */
 export const setPickUses = (
   db: Database,
   squadId: string,
@@ -536,8 +539,11 @@ export const setPickUses = (
     for (const remoteId of new Set(remoteIds)) {
       db.run(
         `INSERT INTO squad_pick_users (squad_id, remote_id, steam_id, updated_at)
-         SELECT squad_id, remote_id, ?, ? FROM squad_picks WHERE squad_id = ? AND remote_id = ?`,
-        [steamId, now, squadId, remoteId],
+         SELECT p.squad_id, p.remote_id, m.steam_id, ?
+         FROM squad_picks p
+         JOIN squad_members m ON m.squad_id = p.squad_id AND m.steam_id = ? AND m.shares_skins = 1
+         WHERE p.squad_id = ? AND p.remote_id = ?`,
+        [now, steamId, squadId, remoteId],
       );
     }
   })();
@@ -691,13 +697,20 @@ export const setSharesSkins = (
   squadId: string,
   steamId: string,
   sharesSkins: boolean,
-): void => {
-  requireMembership(db, squadId, steamId);
-  db.run(
-    "UPDATE squad_members SET shares_skins = ? WHERE squad_id = ? AND steam_id = ?",
-    [sharesSkins ? 1 : 0, squadId, steamId],
-  );
-};
+): void =>
+  db.transaction(() => {
+    requireMembership(db, squadId, steamId);
+    db.run(
+      "UPDATE squad_members SET shares_skins = ? WHERE squad_id = ? AND steam_id = ?",
+      [sharesSkins ? 1 : 0, squadId, steamId],
+    );
+    if (!sharesSkins) {
+      db.run(
+        "DELETE FROM squad_pick_users WHERE squad_id = ? AND steam_id = ?",
+        [squadId, steamId],
+      );
+    }
+  })();
 
 /**
  * The only path to another user's loadout and last-seen time: both are returned

@@ -775,7 +775,7 @@ describe("pick users", () => {
     expect(countRows(db, "squad_pick_users")).toBe(0);
   });
 
-  it("leaves out members who do not share skins in the squad until they share again", async () => {
+  it("forgets what a member uses once they stop sharing skins in the squad, until they report again", async () => {
     const { call, usePicks, squadsOf, squad } = await usesScene();
     await usePicks(BOB, squad.id, ["1"]);
     await usePicks(CAROL, squad.id, ["1"]);
@@ -783,10 +783,13 @@ describe("pick users", () => {
       call(BOB, "PATCH", `/v1/squads/${squad.id}/me`, { sharesSkins });
 
     await share(false);
+    expect((await usePicks(BOB, squad.id, ["1"])).status).toBe(204);
     for (const viewer of [ALICE, BOB]) {
       expect((await usersSeenBy(squadsOf, viewer))["1"]).toEqual([CAROL]);
     }
     await share(true);
+    expect((await usersSeenBy(squadsOf, ALICE))["1"]).toEqual([CAROL]);
+    await usePicks(BOB, squad.id, ["1"]);
     expect((await usersSeenBy(squadsOf, ALICE))["1"]).toEqual([BOB, CAROL]);
   });
 
