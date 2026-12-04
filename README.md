@@ -46,8 +46,19 @@ flowchart LR
 You need a Linux machine with Docker, a domain name pointing to it, and ports 80 and 443 open. Then:
 
 ```sh
-git clone <this repository> deadlock-squads-server && cd deadlock-squads-server
-cp examples/.env.example .env && nano .env   # set SYNC_DOMAIN, PUBLIC_URL and ALLOWED_STEAM_IDS
+curl -fsSLO https://raw.githubusercontent.com/yaniswav/deadlock-squads-server/main/install.sh
+sh install.sh                 # downloads compose.yaml, the Caddyfile and .env into ./deadlock-squads
+nano deadlock-squads/.env     # set SYNC_DOMAIN, PUBLIC_URL and ALLOWED_STEAM_IDS (your SteamID64 and your friends')
+cd deadlock-squads && docker compose up -d
+```
+
+`install.sh` only downloads those three files and prints the next steps; read it first if you like. It needs no root and changes nothing else on the machine. Docker pulls the published image from `ghcr.io/yaniswav/deadlock-squads-server`; set `SQUADS_VERSION` in `.env` to pin another release.
+
+To build the image yourself instead, clone the repository and use `--build`:
+
+```sh
+git clone https://github.com/yaniswav/deadlock-squads-server && cd deadlock-squads-server
+cp examples/.env.example .env && nano .env
 docker compose up -d --build
 ```
 

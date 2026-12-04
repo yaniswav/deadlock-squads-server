@@ -1,10 +1,12 @@
 # Squads server plus Caddy, which gets and renews the HTTPS certificate by itself.
 # Copy examples/.env.example to .env next to this file and edit it before starting.
+# `docker compose up -d` pulls the published image; `docker compose up -d --build` builds it from this checkout.
 name: deadlock-squads
 services:
   sync:
     build: .
-    image: deadlock-squads-server
+    image: ghcr.io/yaniswav/deadlock-squads-server:${SQUADS_VERSION:-1.0.0}
+    pull_policy: missing
     restart: unless-stopped
     environment:
       PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}
