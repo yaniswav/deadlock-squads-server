@@ -131,6 +131,22 @@ const migrations: readonly string[] = [
   CREATE INDEX IF NOT EXISTS squad_pick_users_member ON squad_pick_users(squad_id, steam_id);
   `,
   "ALTER TABLE users ADD COLUMN discoverable INTEGER NOT NULL DEFAULT 1 CHECK (discoverable IN (0, 1));",
+  // Recreated like in version 9: only sign-ins in progress are lost. `network_key` keeps a default for an older image.
+  `
+  DROP TABLE IF EXISTS pending_logins;
+  CREATE TABLE pending_logins (
+    state TEXT PRIMARY KEY,
+    client_key TEXT NOT NULL,
+    network_key TEXT NOT NULL DEFAULT '',
+    challenge TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    steam_id TEXT,
+    code_hash TEXT UNIQUE,
+    CHECK ((steam_id IS NULL) = (code_hash IS NULL))
+  ) STRICT;
+  CREATE INDEX pending_logins_client_key ON pending_logins(client_key);
+  CREATE INDEX pending_logins_network_key ON pending_logins(network_key);
+  `,
 ];
 
 export const migrate = (db: Database): void => {

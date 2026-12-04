@@ -3,15 +3,24 @@ interface AttemptWindow {
   resetAt: number;
 }
 
-const MAX_TRACKED_KEYS = 10_000;
+const DEFAULT_MAX_TRACKED_KEYS = 50_000;
 
-/** Counts attempts per key in fixed windows; a key is blocked when `cost` more attempts would pass `maxAttempts`. */
-export const createAttemptLimiter = (maxAttempts: number, windowMs: number) => {
+/**
+ * Counts attempts per key in fixed windows; a key is blocked when `cost` more attempts would pass `maxAttempts`.
+ * At `maxTrackedKeys` live keys the oldest window is dropped, so memory stays bounded under a flood of fresh keys.
+ */
+export const createAttemptLimiter = (
+  maxAttempts: number,
+  windowMs: number,
+  maxTrackedKeys = DEFAULT_MAX_TRACKED_KEYS,
+) => {
+  // Insertion order is window start order, and every window lasts `windowMs`, so the first entry expires first.
   const windows = new Map<string, AttemptWindow>();
 
-  const pruneExpired = (now: number) => {
+  const dropExpiredAndOverflow = (now: number) => {
     for (const [key, window] of windows) {
-      if (window.resetAt <= now) windows.delete(key);
+      if (window.resetAt > now && windows.size <= maxTrackedKeys) return;
+      windows.delete(key);
     }
   };
 
@@ -31,10 +40,11 @@ export const createAttemptLimiter = (maxAttempts: number, windowMs: number) => {
         if (window && window.resetAt > now) {
           window.attempts += attempts;
         } else {
+          windows.delete(key);
           windows.set(key, { attempts, resetAt: now + windowMs });
         }
       }
-      if (windows.size > MAX_TRACKED_KEYS) pruneExpired(now);
+      dropExpiredAndOverflow(now);
     },
   };
 };

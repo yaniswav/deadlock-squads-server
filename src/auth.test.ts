@@ -32,6 +32,7 @@ interface RequestOptions {
   body?: Record<string, string>;
   token?: string;
   forwardedFor?: string;
+  contentType?: string;
 }
 
 const challengeOf = (secret: string) =>
@@ -67,10 +68,15 @@ const setup = (
   const request = (
     method: string,
     path: string,
-    { body, token, forwardedFor = CLIENT }: RequestOptions = {},
+    {
+      body,
+      token,
+      forwardedFor = CLIENT,
+      contentType = "application/json",
+    }: RequestOptions = {},
   ) => {
     const headers = new Headers({
-      "content-type": "application/json",
+      "content-type": contentType,
       "x-forwarded-for": forwardedFor,
     });
     if (token !== undefined) headers.set("authorization", `Bearer ${token}`);
@@ -270,15 +276,16 @@ describe("steam login", () => {
     expect((await callback(state, assertion(state, ALICE))).status).toBe(400);
   });
 
-  it("rejects assertions Steam did not issue for this sign-in", async () => {
+  it("rejects assertions Steam did not issue for this sign-in and ends that sign-in", async () => {
     const { start, assertion, callback, answerFromSteam } = setup();
-    const state = await start();
-    const otherState = await start();
     const otherAccount =
       "https://steamcommunity.com/openid/id/76561190000000002";
     const forgedAccount =
       "https://steamcommunity.com.evil.example/openid/id/76561190000000001";
-    const tamperings: Record<string, string>[] = [
+    const tamperings = (
+      state: string,
+      otherState: string,
+    ): Record<string, string>[] => [
       {
         "openid.return_to": `${PUBLIC_URL}/auth/steam/callback?state=${otherState}`,
       },
@@ -295,14 +302,40 @@ describe("steam login", () => {
       { "openid.response_nonce": "2025-12-31T23:00:00Zstale" },
     ];
 
-    for (const overrides of tamperings) {
+    for (let index = 0; index < 7; index++) {
+      const state = await start();
+      const otherState = await start();
+      const overrides = tamperings(state, otherState)[index] ?? {};
       const page = await callback(state, assertion(state, ALICE, overrides));
       expect(page.status).toBe(400);
       expect(await codeIn(page)).toBeNull();
+      const retry = await callback(state, assertion(state, ALICE));
+      expect(retry.status).toBe(400);
+      expect(await codeIn(retry)).toBeNull();
     }
 
+    const replayed = await start();
     answerFromSteam(false);
-    expect((await callback(state, assertion(state, ALICE))).status).toBe(400);
+    expect((await callback(replayed, assertion(replayed, ALICE))).status).toBe(
+      400,
+    );
+    answerFromSteam(true);
+    expect(
+      await codeIn(await callback(replayed, assertion(replayed, ALICE))),
+    ).not.toBeNull();
+
+    const rejected = await start();
+    answerFromSteam(false);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const page = await callback(rejected, assertion(rejected, ALICE));
+      expect(page.status).toBe(400);
+    }
+    answerFromSteam(true);
+    expect(
+      await codeIn(await callback(rejected, assertion(rejected, ALICE))),
+    ).toBeNull();
+
+    const state = await start();
     answerFromSteam("unreachable");
     expect((await callback(state, assertion(state, ALICE))).status).toBe(502);
     answerFromSteam(true);
@@ -406,31 +439,13 @@ describe("rate limits", () => {
     expect(await startFrom("2001:db8:1:2::1")).toBe(200);
   });
 
-  it("blocks a client after repeated failed callbacks and exchanges, consuming nothing, but not for unknown sign-ins", async () => {
+  it("blocks a client after repeated failed exchanges, consuming nothing", async () => {
     const { start, assertion, callback, codeFor, exchange } = setup();
     const code = await codeFor();
     const state = await start();
-    const unknownState = "u".repeat(43);
     const guesser = "198.51.100.7, 203.0.113.66";
-    const forgedEndpoint = {
-      "openid.op_endpoint": "https://evil.example/openid/login",
-    };
 
     for (let attempt = 0; attempt < 10; attempt++) {
-      const page = await callback(
-        unknownState,
-        assertion(unknownState, ALICE),
-        guesser,
-      );
-      expect(page.status).toBe(400);
-    }
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const page = await callback(
-        state,
-        assertion(state, ALICE, forgedEndpoint),
-        guesser,
-      );
-      expect(page.status).toBe(400);
       const res = await exchange("x".repeat(43), SECRET, guesser);
       expect(res.status).toBe(401);
     }
@@ -441,5 +456,74 @@ describe("rate limits", () => {
     expect((await exchange(code)).status).toBe(200);
     const page = await callback(state, assertion(state, ALICE));
     expect(await codeIn(page)).not.toBeNull();
+  });
+
+  it("counts no failed callback against the visitor's address, whatever the state", async () => {
+    const { start, assertion, callback, codeFor } = setup();
+    const visitor = "198.51.100.7, 203.0.113.67";
+    const forgedEndpoint = {
+      "openid.op_endpoint": "https://evil.example/openid/login",
+    };
+
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const unknown = "u".repeat(43);
+      expect(
+        (await callback(unknown, assertion(unknown, ALICE), visitor)).status,
+      ).toBe(400);
+      const minted = await start();
+      expect(
+        (
+          await callback(
+            minted,
+            assertion(minted, ALICE, forgedEndpoint),
+            visitor,
+          )
+        ).status,
+      ).toBe(400);
+    }
+
+    const state = await start();
+    const page = await callback(state, assertion(state, ALICE), visitor);
+    expect(await codeIn(page)).not.toBeNull();
+    expect(await codeFor()).not.toBe("");
+  });
+
+  it("caps sign-ins in progress per IPv6 /48", async () => {
+    const { request } = setup();
+    const startFrom = async (address: string) =>
+      (
+        await request("POST", "/auth/login/start", {
+          body: { challenge: challengeOf(SECRET) },
+          forwardedFor: `198.51.100.7, ${address}`,
+        })
+      ).status;
+
+    for (let subnet = 0; subnet < 10; subnet++) {
+      for (let login = 0; login < 10; login++) {
+        expect(await startFrom(`2001:db8:1:${subnet}::${login}`)).toBe(200);
+      }
+    }
+    expect(await startFrom("2001:db8:1:ffff::1")).toBe(429);
+    expect(await startFrom("2001:db8:2::1")).toBe(200);
+  });
+
+  it("refuses a sign-in POST that is not application/json before counting it", async () => {
+    const { request, signIn } = setup();
+    const crossSite = (path: string) =>
+      request("POST", path, {
+        body: { challenge: challengeOf(SECRET) },
+        contentType: "text/plain",
+      });
+
+    const refused = await crossSite("/auth/login/start");
+    expect(refused.status).toBe(415);
+    expect(await refused.json()).toEqual(
+      expect.objectContaining({ error: expect.any(String) }),
+    );
+    for (let attempt = 0; attempt < 40; attempt++) {
+      expect((await crossSite("/auth/login/start")).status).toBe(415);
+      expect((await crossSite("/auth/login/exchange")).status).toBe(415);
+    }
+    expect((await signIn()).token).toBeString();
   });
 });

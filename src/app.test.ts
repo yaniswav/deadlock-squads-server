@@ -61,11 +61,12 @@ type RequestBody =
 const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
   let time = START;
   const db = openDatabase(":memory:");
+  const allowedSteamIds = new Set([ALICE, BOB, CAROL]);
   const app = createApp({
     db,
     publicUrl: "https://sync.example.com",
     accessMode,
-    allowedSteamIds: new Set([ALICE, BOB, CAROL]),
+    allowedSteamIds,
     resolveSteamId: async (c) => c.req.header("x-steam-id") ?? null,
     resolveClientIp: (c) => c.req.header("x-client-ip") ?? "127.0.0.1",
     verifySteamAssertion: async () => false,
@@ -171,6 +172,7 @@ const setup = (accessMode: "strict" | "closed" | "open" = "closed") => {
   return {
     db,
     app,
+    allowedSteamIds,
     advance,
     call,
     createSquad,
@@ -194,6 +196,10 @@ const countRows = (db: Database, table: string) =>
     .query<{ count: number }, []>(`SELECT COUNT(*) AS count FROM ${table}`)
     .get()?.count;
 
+const withMod = (mod: LoadoutMod): LoadoutHero[] => [
+  { heroKey: "haze", mods: [mod] },
+];
+
 const hazeSkin: LoadoutHero[] = [
   { heroKey: "haze", mods: [{ remoteId: "1", submissionType: "mod" }] },
 ];
@@ -215,7 +221,7 @@ const largestLoadout = (): Loadout => {
   };
   while (loadoutBytes(loadout) < MAX_LOADOUT_BYTES) {
     mods.push({
-      remoteId: String(mods.length).padStart(32, "0"),
+      remoteId: `snd-${100_000_000_000 + mods.length}`,
       submissionType: "mod",
       selectedFiles: Array.from({ length: 20 }, (_, file) =>
         String(file).padEnd(255, "x"),
@@ -265,6 +271,7 @@ describe("admission", () => {
     expect(await res.json()).toStrictEqual({
       app: "deadlock-mod-manager-sync",
       protocol: 1,
+      auth: "steam-openid",
     });
   });
 
@@ -393,6 +400,37 @@ describe("loadout access", () => {
     expect((await join(CAROL, invite.code)).status).toBe(404);
   });
 
+  it("treats an expired squad the purge could not delete as gone", async () => {
+    const { db, advance, call, createSquad, join, squadsOf } = setup();
+    const { squad, invite } = await createSquad(ALICE, 1);
+    const inviteCode = (
+      await call(ALICE, "POST", `/v1/squads/${squad.id}/invites`, {
+        expiresInHours: 24,
+        maxUses: null,
+      })
+    ).status;
+    expect(inviteCode).toBe(201);
+    expect((await join(UNLISTED, invite.code)).status).toBe(200);
+
+    advance(2 * HOUR_MS);
+    db.run("PRAGMA query_only = ON");
+    expect(await squadsOf(ALICE)).toEqual([]);
+    expect((await call(UNLISTED, "GET", "/v1/squads")).status).toBe(403);
+    expect(
+      (
+        await call(ALICE, "PATCH", `/v1/squads/${squad.id}/me`, {
+          sharesSkins: false,
+        })
+      ).status,
+    ).toBe(404);
+    expect((await call(ALICE, "DELETE", `/v1/squads/${squad.id}`)).status).toBe(
+      404,
+    );
+    expect((await join(CAROL, invite.code)).status).toBe(404);
+    db.run("PRAGMA query_only = OFF");
+    expect(countRows(db, "squads")).toBe(1);
+  });
+
   it("removes access after a kick or a leave, and hands ownership to the oldest member", async () => {
     const { createSquad, join, squadsOf, call } = setup();
     const { squad, invite } = await createSquad(ALICE);
@@ -493,6 +531,26 @@ describe("invites", () => {
 
     advance(2 * HOUR_MS);
     expect((await join(BOB, code)).status).toBe(404);
+  });
+
+  it("lets an owner dropped from the allow-list keep the squad but invite no one", async () => {
+    const { allowedSteamIds, call, createSquad, inviteFriends, squadsOf } =
+      setup();
+    const { squad } = await createSquad(ALICE);
+    allowedSteamIds.delete(ALICE);
+
+    const newInvite = await call(
+      ALICE,
+      "POST",
+      `/v1/squads/${squad.id}/invites`,
+      {
+        expiresInHours: 24,
+        maxUses: null,
+      },
+    );
+    expect(newInvite.status).toBe(403);
+    expect((await inviteFriends(ALICE, squad.id, [BOB])).status).toBe(403);
+    expect((await squadsOf(ALICE)).map(({ id }) => id)).toEqual([squad.id]);
   });
 
   it("lets only the owner create invites", async () => {
@@ -1036,6 +1094,43 @@ describe("caps", () => {
 });
 
 describe("own loadout", () => {
+  it("rejects a mod id outside the catalog and file names that climb out", async () => {
+    const { publish } = setup();
+    const refused: LoadoutMod[] = [
+      { remoteId: "wip-1", submissionType: "mod" },
+      { remoteId: "1", submissionType: "mod", selectedFiles: ["../a.zip"] },
+      {
+        remoteId: "1",
+        submissionType: "mod",
+        selectedFiles: ["a.zip"],
+        selectedVpks: [{ archive: "a.zip", path: "blue/../../pak01_dir.vpk" }],
+      },
+    ];
+    for (const mod of refused) {
+      expect((await publish(ALICE, withMod(mod))).status).toBe(400);
+    }
+    const nested: LoadoutMod = {
+      remoteId: "snd-7",
+      submissionType: "sound",
+      selectedFiles: ["a.zip"],
+      selectedVpks: [{ archive: "a.zip", path: "blue/pak01_dir.vpk" }],
+    };
+    expect((await publish(ALICE, withMod(nested))).status).toBe(200);
+  });
+
+  it("throttles publishes per Steam account until the window passes", async () => {
+    const { advance, createSquad, publish } = setup();
+    await createSquad(ALICE);
+    for (let attempt = 0; attempt < 60; attempt++) {
+      expect((await publish(ALICE, hazeSkin)).status).toBe(200);
+    }
+    expect((await publish(ALICE, hazeSkin)).status).toBe(429);
+    expect((await publish(BOB, hazeSkin)).status).toBe(200);
+
+    advance(PICK_WINDOW_MS);
+    expect((await publish(ALICE, hazeSkin)).status).toBe(200);
+  });
+
   it("bumps the revision on every publish, including a clearing one", async () => {
     const { call, publish } = setup();
     expect((await call(ALICE, "GET", "/v1/loadout")).status).toBe(404);
@@ -2158,24 +2253,32 @@ const ownProfileOf = async (
 };
 
 describe("discoverable", () => {
-  it("starts on, and a request with only discoverable switches it without touching the name", async () => {
+  it("starts off, and a request with only discoverable switches it without touching the name", async () => {
     const { call, createSquad, squadsOf } = setup();
     await createSquad(ALICE);
     expect(await ownProfileOf(call, ALICE)).toStrictEqual({
-      discoverable: true,
+      discoverable: false,
     });
     await call(ALICE, "PUT", "/v1/me", { displayName: "Alice" });
 
     expect(
-      (await call(ALICE, "PUT", "/v1/me", { discoverable: false })).status,
+      (await call(ALICE, "PUT", "/v1/me", { discoverable: true })).status,
     ).toBe(204);
     expect(await ownProfileOf(call, ALICE)).toStrictEqual({
-      discoverable: false,
+      discoverable: true,
     });
     expect((await squadsOf(ALICE))[0]?.members[0]?.displayName).toBe("Alice");
 
-    await call(ALICE, "PUT", "/v1/me", { discoverable: true });
+    await call(ALICE, "PUT", "/v1/me", { discoverable: false });
     expect(await ownProfileOf(call, ALICE)).toStrictEqual({
+      discoverable: false,
+    });
+  });
+
+  it("keeps an account recorded before the opt-in default as it was", async () => {
+    const { db, call } = setup();
+    db.run("INSERT INTO users (steam_id, created_at) VALUES (?, 1)", [BOB]);
+    expect(await ownProfileOf(call, BOB)).toStrictEqual({
       discoverable: true,
     });
   });
@@ -2205,10 +2308,10 @@ describe("squad user lookup", () => {
 
   it("returns accounts that let friends see them, never the caller, once each in the order asked", async () => {
     const { call } = setup();
-    for (const caller of [ALICE, BOB, CAROL]) {
-      await call(caller, "GET", "/v1/squads");
+    for (const caller of [ALICE, BOB]) {
+      await call(caller, "PUT", "/v1/me", { discoverable: true });
     }
-    await call(CAROL, "PUT", "/v1/me", { discoverable: false });
+    await call(CAROL, "GET", "/v1/squads");
     const unknown = steamId(77);
 
     expect(
@@ -2308,13 +2411,14 @@ describe("squad user lookup", () => {
     expect((await lookUp(closed.call, UNLISTED, [ALICE])).status).toBe(403);
     const { invite } = await closed.createSquad(ALICE);
     await closed.join(UNLISTED, invite.code);
+    await closed.call(UNLISTED, "PUT", "/v1/me", { discoverable: true });
     expect((await lookUp(closed.call, UNLISTED, [ALICE])).status).toBe(403);
     expect(
       await squadUsersOf(await lookUp(closed.call, ALICE, [UNLISTED])),
     ).toEqual([UNLISTED]);
 
     const strict = setup("strict");
-    await strict.call(BOB, "GET", "/v1/squads");
+    await strict.call(BOB, "PUT", "/v1/me", { discoverable: true });
     expect((await lookUp(strict.call, UNLISTED, [BOB])).status).toBe(403);
     expect(await squadUsersOf(await lookUp(strict.call, ALICE, [BOB]))).toEqual(
       [BOB],
@@ -2331,12 +2435,15 @@ describe("squad user lookup", () => {
     ).toEqual([]);
     const outsider = steamId(98);
     await closed.call(outsider, "GET", "/v1/invitations");
+    closed.db.run("UPDATE users SET discoverable = 1 WHERE steam_id = ?", [
+      outsider,
+    ]);
     expect(
       await squadUsersOf(await lookUp(closed.call, ALICE, [outsider])),
     ).toEqual([]);
 
     const open = setup("open");
-    await open.call(ALICE, "GET", "/v1/squads");
+    await open.call(ALICE, "PUT", "/v1/me", { discoverable: true });
     expect(
       await squadUsersOf(await lookUp(open.call, UNLISTED, [ALICE])),
     ).toEqual([ALICE]);

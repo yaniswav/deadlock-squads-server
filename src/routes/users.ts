@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { ForbiddenError, RateLimitError } from "../errors";
 import {
   type LookupUsersResponse,
   lookupUsersInputSchema,
@@ -8,7 +9,6 @@ import {
 import { type Context, Hono } from "hono";
 import { createAttemptLimiter } from "../attempt-limiter";
 import { findSquadUsers } from "../db/squads";
-import { ForbiddenError, RateLimitError } from "../errors";
 import { type AppEnv, parseJsonBody, rateLimitAddress } from "../http";
 
 const MAX_LOOKUPS = 20;

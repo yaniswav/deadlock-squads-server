@@ -9,19 +9,47 @@ export const MAX_LOADOUT_BYTES = 12 * 1024;
 /** SteamID64 in the same 17-digit form the Steam sign-in stores in `account.account_id`. */
 export const steamId64Schema = z.string().regex(/^\d{17}$/);
 
+/** A catalog mod id: `123` for mods, `snd-123` for sounds. */
+export const pickRemoteIdSchema = z.string().regex(/^(snd-)?[1-9]\d{0,11}$/);
+
+const CONTROL_CHARACTER = /\p{Cc}/u;
+
+/** A download's file name, never a path. */
+const fileNameSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(
+    (name) =>
+      !CONTROL_CHARACTER.test(name) &&
+      !/[/\\]/.test(name) &&
+      name !== "." &&
+      name !== "..",
+    { message: "Must be a file name without a path" },
+  );
+
+/** A relative path inside an archive, `/`-separated as the manager normalizes it, that cannot climb out. */
+const pathInArchiveSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(
+    (path) =>
+      !CONTROL_CHARACTER.test(path) &&
+      !path.includes("\\") &&
+      !path.startsWith("/") &&
+      path.split("/").every((segment) => segment !== ".."),
+    { message: "Must be a relative path inside the archive" },
+  );
+
 /** File names only: the receiver resolves downloads from the catalog and never follows a URL from a server. */
 export const loadoutModSchema = z.object({
-  remoteId: z.string().min(1).max(32),
+  remoteId: pickRemoteIdSchema,
   submissionType: submissionTypeSchema,
-  selectedFiles: z.array(z.string().min(1).max(255)).max(20).optional(),
+  selectedFiles: z.array(fileNameSchema).max(20).optional(),
   /** VPKs ticked inside a multi-VPK archive of `selectedFiles`; `path` is relative to the archive. Absent from older clients. */
   selectedVpks: z
-    .array(
-      z.object({
-        archive: z.string().min(1).max(255),
-        path: z.string().min(1).max(255),
-      }),
-    )
+    .array(z.object({ archive: fileNameSchema, path: pathInArchiveSchema }))
     .max(20)
     .optional(),
 });

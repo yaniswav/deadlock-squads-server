@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { ownLoadoutSchema, steamId64Schema } from "./loadout";
+import {
+  ownLoadoutSchema,
+  pickRemoteIdSchema,
+  steamId64Schema,
+} from "./loadout";
 
 export const MAX_SQUAD_MEMBERS = 20;
 export const MAX_SQUADS_PER_USER = 8;
@@ -165,9 +169,6 @@ export const squadMemberSchema = z.object({
 
 export const MAX_SQUAD_PICKS = 30;
 export const MAX_PICK_NOTE_LENGTH = 140;
-
-/** A catalog mod id: `123` for mods, `snd-123` for sounds. */
-export const pickRemoteIdSchema = z.string().regex(/^(snd-)?[1-9]\d{0,11}$/);
 
 /** An empty note is stored as no note. */
 const pickNoteSchema = z.string().trim().max(MAX_PICK_NOTE_LENGTH).nullable();

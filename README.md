@@ -27,7 +27,7 @@ flowchart LR
 ### What the server stores
 
 - Steam IDs (SteamID64) of people who signed in, and the display name they chose.
-- Whether each account lets friends see that it uses Squads (on by default). Only those accounts show up when a friend's manager looks up which of their Steam friends use the server.
+- Whether each account lets friends see that it uses Squads. It is off for a new account; accounts recorded by version 1.0.0 or earlier, which turned it on for everyone, keep it on until the player switches it off, because the server cannot tell who chose it. Only accounts with it on show up when a friend's manager looks up which of their Steam friends use the server.
 - Squads, their members, and invite codes (hashed).
 - Each member's active skins: catalog mod ids, submission type, selected file names and, for archives holding several VPKs, the paths of the ticked VPKs inside them, at most 12 KB per person.
 - Squad picks: the catalog mod ids members recommend to their squad, who added each one, its optional note (free text, up to 140 characters), and which members sharing skins in that squad have it enabled.
@@ -92,7 +92,7 @@ Settings are environment variables. The server refuses to start when one is inva
 Everyone signs in with Steam. The mode decides what a signed-in account may do.
 
 - **`strict`**: only the accounts in `ALLOWED_STEAM_IDS` can sign in. Everyone else is turned away, even with an invite. Best for a group of friends, and the recommended start.
-- **`closed`**: anyone can sign in, but only listed accounts can create squads. Others can use the server once they have joined a squad through an invite link or by accepting an invitation; before that they may only join, and list, accept or decline the invitations sent to them.
+- **`closed`**: anyone can sign in, but only listed accounts can create squads and invite to them; an owner later removed from the list keeps the squad but can no longer invite. Others can use the server once they have joined a squad through an invite link or by accepting an invitation; before that they may only join, and list, accept or decline the invitations sent to them.
 - **`open`**: anyone with a Steam account can sign in and create squads. Only for a public server you are ready to look after.
 
 ## API overview
@@ -102,7 +102,7 @@ This table is a map, not a specification. The reference client is the source of 
 | Method | Path                               | Auth   | Purpose                                                       |
 | ------ | ---------------------------------- | ------ | ------------------------------------------------------------- |
 | GET    | `/health`                          | none   | `{"status":"ok"}`, or 503 `{"status":"degraded"}` when the database stops taking writes |
-| GET    | `/info`                            | none   | `{"app":"deadlock-mod-manager-sync","protocol":1}`, used by the manager to recognise a server |
+| GET    | `/info`                            | none   | `{"app":"deadlock-mod-manager-sync","protocol":1,"auth":"steam-openid"}`, used by the manager to recognise a server; a server without `auth` counts as Steam sign-in |
 | GET    | `/join/:code`                      | none   | Invite landing page that opens the manager                    |
 | POST   | `/auth/login/start`                | none   | Start a Steam sign-in, returns the URL to open                |
 | GET    | `/auth/steam/begin`                | none   | Redirect to Steam                                             |
@@ -151,22 +151,27 @@ This table is a map, not a specification. The reference client is the source of 
 | Sessions per account                  | 10, each valid 30 days and renewed when used  |
 | Sign-in starts                        | 30 per 15 minutes per client address          |
 | Failed sign-ins                       | 10 per 15 minutes per client address          |
-| Sign-ins in progress                  | 10 per client address, 10,000 in total        |
+| Sign-ins in progress                  | 10 per client address, 100 per IPv6 `/48`, 10,000 in total |
 | Failed invite joins                   | 10 per 15 minutes per account                 |
 | Profile updates                       | 20 per 10 minutes per account                 |
 | Visibility switches (`discoverable` alone) | 20 per 10 minutes per account, counted apart from profile updates |
 | Squads user lookups                   | 100 ids per request; 20 requests and 300 ids per hour per account; 500 ids per hour per client address |
 | Status updates                        | 12 per minute per account                     |
+| Skin publishes                        | 60 per 10 minutes per account                 |
 | Request body                          | 4 KB on `/auth`, 24 KB on `/v1`               |
 
 An IPv6 client counts as its whole `/64`. Rate limit counters live in memory and reset when the server restarts.
+
+Sign-in requests (`POST /auth/...`) must be sent as `application/json`; anything else gets a 415 JSON error, so a page in the player's browser cannot spend their sign-in limits. A Steam callback that fails its checks ends that sign-in instead of counting against the visitor's address. One rejection by Steam keeps the sign-in, since a replayed callback is rejected too; the third ends it.
+
+A temporary squad past its end time is treated as gone at once, before the cleanup deletes it.
 
 ## Security notes
 
 - Sign-in uses Steam OpenID, and every assertion is confirmed with Steam. The server has no passwords.
 - Session tokens and invite codes are random and stored only as SHA-256 hashes. A copy of the database does not let anyone sign in.
 - `TRUSTED_PROXY=true` makes the server believe the last `X-Forwarded-For` entry. Set it only behind your own single proxy, never when the server is reachable directly.
-- `/join/` and `/auth/` URLs carry invite codes and sign-in data. The nginx example turns access logs off for them; Caddy does not log requests by default.
+- `/join/` and `/auth/` URLs carry invite codes and sign-in data. The nginx example turns access logs off for them and keeps only critical entries in their error log, because nginx writes the request line, query string included, into error entries; Caddy does not log requests by default.
 - The operator can see Steam IDs, display names, squads and members, each member's active skins, squad picks with their notes and who uses them, friend invitations, last-seen times and in-game status. See [SECURITY.md](SECURITY.md) to report a problem.
 
 ## Hosting and backups

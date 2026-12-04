@@ -80,6 +80,14 @@ export const createSquadRoutes = (
     PICK_ADD_WINDOW_MS,
   );
   const invitedIds = createAttemptLimiter(MAX_INVITED_IDS, HOUR_MS);
+  // An owner dropped from the allow-list keeps the squad but brings no one new into it.
+  const requireCanInvite = (steamId: string) => {
+    if (!canCreateSquads(steamId)) {
+      throw new ForbiddenError(
+        "Only accounts listed by this server can invite to a squad",
+      );
+    }
+  };
 
   return new Hono<AppEnv>()
     .get("/", (c) => c.json(listSquads(db, c.get("steamId"), clock())))
@@ -127,6 +135,7 @@ export const createSquadRoutes = (
       return c.json(getSquad(db, steamId, squadId, now));
     })
     .post("/:id/invites", async (c) => {
+      requireCanInvite(c.get("steamId"));
       const { expiresInHours, maxUses } = await parseJsonBody(
         c,
         createInviteInputSchema,
@@ -135,17 +144,23 @@ export const createSquadRoutes = (
       const now = clock();
       const invite = newInvite(publicUrl, expiresInHours, maxUses, now);
       db.transaction(() => {
-        requireOwnership(db, squadId, c.get("steamId"));
+        requireOwnership(db, squadId, c.get("steamId"), now);
         insertInvite(db, squadId, invite.row, now);
       })();
       return c.json(invite.response, 201);
     })
     .post("/:id/leave", (c) => {
-      leaveSquad(db, c.req.param("id"), c.get("steamId"), canCreateSquads);
+      leaveSquad(
+        db,
+        c.req.param("id"),
+        c.get("steamId"),
+        canCreateSquads,
+        clock(),
+      );
       return c.body(null, 204);
     })
     .delete("/:id", (c) => {
-      deleteSquad(db, c.req.param("id"), c.get("steamId"));
+      deleteSquad(db, c.req.param("id"), c.get("steamId"), clock());
       return c.body(null, 204);
     })
     .delete("/:id/members/:steamId", (c) => {
@@ -154,6 +169,7 @@ export const createSquadRoutes = (
         c.req.param("id"),
         c.get("steamId"),
         c.req.param("steamId"),
+        clock(),
       );
       return c.body(null, 204);
     })
@@ -162,7 +178,13 @@ export const createSquadRoutes = (
         c,
         updateSquadMembershipInputSchema,
       );
-      setSharesSkins(db, c.req.param("id"), c.get("steamId"), sharesSkins);
+      setSharesSkins(
+        db,
+        c.req.param("id"),
+        c.get("steamId"),
+        sharesSkins,
+        clock(),
+      );
       return c.body(null, 204);
     })
     .post("/:id/picks", async (c) => {
@@ -206,6 +228,7 @@ export const createSquadRoutes = (
         steamId,
         c.req.param("remoteId"),
         input,
+        now,
       );
       noteEdits.record(keys, now);
       return c.body(null, 204);
@@ -216,11 +239,13 @@ export const createSquadRoutes = (
         c.req.param("id"),
         c.get("steamId"),
         c.req.param("remoteId"),
+        clock(),
       );
       return c.body(null, 204);
     })
     .post("/:id/invitations", async (c) => {
       const steamId = c.get("steamId");
+      requireCanInvite(steamId);
       const now = clock();
       const keys = [`steam:${steamId}`];
       const { steamIds } = await parseJsonBody(

@@ -5,11 +5,14 @@ import {
   NotFoundError,
   RateLimitError,
   UnauthorizedError,
+  UnsupportedMediaTypeError,
   ValidationError,
 } from "./errors";
 import {
   MAX_LOADOUT_BYTES,
+  SYNC_AUTH_STEAM_OPENID,
   SYNC_PROTOCOL_VERSION,
+  SYNC_ROUTES,
   SYNC_SERVER_APP,
   type SyncServerInfo,
 } from "./protocol";
@@ -38,13 +41,12 @@ import type { OpenIdFields } from "./steam-openid";
 const MAX_REQUEST_BYTES = 2 * MAX_LOADOUT_BYTES;
 const MAX_AUTH_REQUEST_BYTES = 4 * 1024;
 const WRITE_PROBE_INTERVAL_MS = 30_000;
-const JOIN_SQUAD_PATH = "/v1/squads/join";
-const INVITATIONS_PATH = "/v1/invitations";
 const ACCEPT_INVITATION_PATH = /^\/v1\/invitations\/[^/]+\/accept$/;
 const DECLINE_INVITATION_PATH = /^\/v1\/invitations\/[^/]+$/;
 const SERVER_INFO: SyncServerInfo = {
   app: SYNC_SERVER_APP,
   protocol: SYNC_PROTOCOL_VERSION,
+  auth: SYNC_AUTH_STEAM_OPENID,
 };
 
 export interface AppOptions {
@@ -69,8 +71,8 @@ export interface AppOptions {
 /** What an account outside the allow-list may do in `closed` mode before it belongs to a squad. */
 const isAdmissionRoute = (method: string, path: string): boolean =>
   (method === "POST" &&
-    (path === JOIN_SQUAD_PATH || ACCEPT_INVITATION_PATH.test(path))) ||
-  (method === "GET" && path === INVITATIONS_PATH) ||
+    (path === SYNC_ROUTES.joinSquad || ACCEPT_INVITATION_PATH.test(path))) ||
+  (method === "GET" && path === SYNC_ROUTES.invitations) ||
   (method === "DELETE" && DECLINE_INVITATION_PATH.test(path));
 
 const errorResponse = (error: Error, c: Context) => {
@@ -83,7 +85,8 @@ const errorResponse = (error: Error, c: Context) => {
     error instanceof ForbiddenError ||
     error instanceof NotFoundError ||
     error instanceof LimitReachedError ||
-    error instanceof RateLimitError
+    error instanceof RateLimitError ||
+    error instanceof UnsupportedMediaTypeError
   ) {
     return c.json({ error: error.message, code: error.code }, error.status);
   }
@@ -115,7 +118,7 @@ export const createApp = ({
         ? c.json({ status: "ok" })
         : c.json({ status: "degraded" }, 503);
     })
-    .get("/info", (c) => {
+    .get(SYNC_ROUTES.info, (c) => {
       c.header("Cache-Control", "public, max-age=60");
       return c.json(SERVER_INFO);
     })
@@ -148,7 +151,7 @@ export const createApp = ({
           }
           if (
             !isAdmissionRoute(c.req.method, c.req.path) &&
-            !belongsToSquad(db, steamId)
+            !belongsToSquad(db, steamId, now)
           ) {
             throw new ForbiddenError(
               "Join a squad with an invite code to use this server",
@@ -164,14 +167,14 @@ export const createApp = ({
       },
     )
     .route("/join", createJoinRoutes(publicUrl))
-    .route("/v1/me", createMeRoutes(db, clock))
+    .route(SYNC_ROUTES.me, createMeRoutes(db, clock))
     .route(
-      "/v1/squads",
+      SYNC_ROUTES.squads,
       createSquadRoutes(db, clock, isFullyAdmitted, publicUrl),
     )
-    .route("/v1/loadout", createLoadoutRoutes(db, clock))
+    .route(SYNC_ROUTES.loadout, createLoadoutRoutes(db, clock))
     .route(
-      "/v1/users",
+      SYNC_ROUTES.users,
       createUserRoutes(
         db,
         clock,
@@ -180,9 +183,9 @@ export const createApp = ({
         // An account the server keeps out has no switch to hide itself, so it is never reported.
         (steamId) =>
           isFullyAdmitted(steamId) ||
-          (accessMode === "closed" && belongsToSquad(db, steamId)),
+          (accessMode === "closed" && belongsToSquad(db, steamId, clock())),
       ),
     )
-    .route(INVITATIONS_PATH, createInvitationRoutes(db, clock))
+    .route(SYNC_ROUTES.invitations, createInvitationRoutes(db, clock))
     .onError(errorResponse);
 };

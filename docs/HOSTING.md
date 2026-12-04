@@ -134,7 +134,7 @@ What each answer means:
 | -------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `/health`      | `{"status":"ok"}`                                   | The server runs and its database takes writes.                                                |
 | `/health`      | `{"status":"degraded"}` with status 503             | The server runs but cannot write to its database (disk full or read-only). Reads still work. |
-| `/info`        | `{"app":"deadlock-mod-manager-sync","protocol":1}` | This is a Squads server speaking protocol 1. The manager checks exactly this.                 |
+| `/info`        | `{"app":"deadlock-mod-manager-sync","protocol":1,"auth":"steam-openid"}` | This is a Squads server speaking protocol 1, with Steam sign-in. The manager checks `app` and `protocol`. |
 | `/v1/squads`   | `401`                                               | Authentication is enforced, as it should be without a token.                                  |
 
 If `curl` complains about the certificate or cannot connect, see [Troubleshooting](#8-troubleshooting).
@@ -173,7 +173,7 @@ Use this when nginx already serves other sites on the machine and owns ports 80 
 
 `examples/nginx.conf` follows a few rules worth keeping if you write your own:
 
-- **No access log for `/join/` and `/auth/`.** Their paths and query strings carry invite codes and Steam sign-in data. The rest of the site is logged normally.
+- **No access log for `/join/` and `/auth/`, and only critical entries in their error log.** Their paths and query strings carry invite codes and Steam sign-in data, and nginx writes the request line into error entries. The rest of the site is logged normally.
 - **`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`**, so the server sees the real client address for its sign-in rate limits.
 - **`client_max_body_size 1m`.** The server itself refuses bodies over 24 KB, so this only stops abuse earlier.
 - **Plain ASCII only.** Keep comments and values in the file ASCII so no tool mangles it.
@@ -403,8 +403,8 @@ What you, the operator, can see: Steam IDs, display names, which squads exist an
 `open` mode works, but a public server needs more care than a private one. Check these before you announce it:
 
 - [ ] **Deleting one's data.** There is no route yet for a user to delete their account and data. Users can leave squads and sign out, but their Steam ID, display name and last published skins stay in the database. You would have to handle deletion requests by hand in SQLite.
-- [ ] **Rate limits.** Sign-ins, failed joins, profile and status updates are limited (see the README). An account can be in at most 8 squads and its skins list is capped at 12 KB, but creating squads and publishing skins are not rate limited over time. Watch your logs and disk.
+- [ ] **Rate limits.** Sign-ins, failed joins, profile and status updates and skin publishes are limited (see the README). An account can be in at most 8 squads and its skins list is capped at 12 KB, but creating squads is not rate limited over time. Watch your logs and disk.
 - [ ] **Display names, squad names and pick notes.** They are free text (up to 32, 40 and 140 characters). There is no moderation tool; you would act directly in the database.
-- [ ] **Privacy notice.** Tell users what the server stores: Steam ID, display name, whether the account lets friends see that it uses Squads (on by default), squads and memberships, active skins (catalog mod ids, file names and VPK paths inside archives), squad picks with their notes and who uses them, friend invitations (an invitation stores the invited Steam ID even if that person never signed in, until it expires after 7 days), main heroes, last-seen time and in-game status (phase and hero), hashed session tokens. Explain that a signed-in user can send a list of Steam IDs (their Steam friends) and learn which of them use the server: the answer only includes accounts that left that setting on, and a hidden account looks exactly like one the server has never seen. Say who runs the server, where it is hosted, how long you keep data and backups, and how to ask for deletion.
+- [ ] **Privacy notice.** Tell users what the server stores: Steam ID, display name, whether the account lets friends see that it uses Squads (off for new accounts, on for accounts recorded by version 1.0.0 or earlier until the player switches it off), squads and memberships, active skins (catalog mod ids, file names and VPK paths inside archives), squad picks with their notes and who uses them, friend invitations (an invitation stores the invited Steam ID even if that person never signed in, until it expires after 7 days), main heroes, last-seen time and in-game status (phase and hero), hashed session tokens. Explain that a signed-in user can send a list of Steam IDs (their Steam friends) and learn which of them use the server: the answer only includes accounts with that setting on, and a hidden account looks exactly like one the server has never seen. Say who runs the server, where it is hosted, how long you keep data and backups, and how to ask for deletion.
 - [ ] **Backups and monitoring** set up as in [Operations](#6-operations).
 - [ ] **A way to reach you**, for abuse reports and deletion requests.

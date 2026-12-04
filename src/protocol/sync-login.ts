@@ -18,10 +18,27 @@ export const SYNC_JOIN_CALLBACK_PATH = "sync/join";
 export const SYNC_SERVER_APP = "deadlock-mod-manager-sync";
 /** Bumped on breaking changes to the sync API; clients only talk to servers with the same version. */
 export const SYNC_PROTOCOL_VERSION = 1;
+/** How the self-hosted server signs users in; servers that predate the field use it too. */
+export const SYNC_AUTH_STEAM_OPENID = "steam-openid";
 
+/** Paths of the sync API, shared by the desktop client and the self-hosted server. */
+export const SYNC_ROUTES = {
+  info: "/info",
+  me: "/v1/me",
+  myStatus: "/v1/me/status",
+  loadout: "/v1/loadout",
+  squads: "/v1/squads",
+  joinSquad: "/v1/squads/join",
+  invitations: "/v1/invitations",
+  users: "/v1/users",
+  userLookup: "/v1/users/lookup",
+} as const;
+
+/** `auth` is a string, not an enum, so a client keeps parsing servers that add another sign-in. */
 export const syncServerInfoSchema = z.object({
   app: z.literal(SYNC_SERVER_APP),
   protocol: z.number().int(),
+  auth: z.string().default(SYNC_AUTH_STEAM_OPENID),
 });
 export type SyncServerInfo = z.infer<typeof syncServerInfoSchema>;
 

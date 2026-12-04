@@ -38,6 +38,7 @@ it("applies migrations once, across reopen and repeated runs", () => {
     { version: 10 },
     { version: 11 },
     { version: 12 },
+    { version: 13 },
   ]);
   expect(foreignKeys?.foreign_keys).toBe(1);
 });
@@ -124,6 +125,33 @@ it("adds the picks and friend invitation tables to a database at version 9", () 
     { name: "squad_friend_invitations" },
     { name: "squad_picks" },
   ]);
+});
+
+it("recreates sign-ins in progress with a network key at version 13, and keeps an older image's insert working", () => {
+  const path = join(dir, "legacy.db");
+  mkdirSync(dir, { recursive: true });
+  const legacy = new Database(path, { create: true, strict: true });
+  migrate(legacy);
+  legacy.run("DELETE FROM schema_migrations WHERE version >= 13");
+  legacy.run("DROP INDEX pending_logins_network_key");
+  legacy.run("ALTER TABLE pending_logins DROP COLUMN network_key");
+  legacy.run(
+    "INSERT INTO pending_logins (state, client_key, challenge, expires_at) VALUES ('old', 'ip:a', 'c', 1)",
+  );
+  legacy.close();
+
+  const db = openDatabase(path);
+  db.run(
+    "INSERT INTO pending_logins (state, client_key, challenge, expires_at) VALUES ('new', 'ip:a', 'c', 1)",
+  );
+  const rows = db
+    .query<{ state: string; network_key: string }, []>(
+      "SELECT state, network_key FROM pending_logins",
+    )
+    .all();
+  db.close();
+
+  expect(rows).toEqual([{ state: "new", network_key: "" }]);
 });
 
 it("adds the pick users table to a database at version 10, keeping its picks", () => {
