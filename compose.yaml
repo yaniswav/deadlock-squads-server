@@ -5,7 +5,7 @@ name: deadlock-squads
 services:
   sync:
     build: .
-    image: ghcr.io/yaniswav/deadlock-squads-server:${SQUADS_VERSION:-1.1.0}
+    image: ghcr.io/yaniswav/deadlock-squads-server:${SQUADS_VERSION:-1.2.0}
     pull_policy: missing
     restart: unless-stopped
     environment:
@@ -13,6 +13,7 @@ services:
       ACCESS_MODE: ${ACCESS_MODE:-closed}
       ALLOWED_STEAM_IDS: ${ALLOWED_STEAM_IDS:-}
       TRUSTED_PROXY: ${TRUSTED_PROXY:-true}
+      BUG_REPORT_WEBHOOK_URL: ${BUG_REPORT_WEBHOOK_URL:-}
     volumes:
       - sync-data:/data
 

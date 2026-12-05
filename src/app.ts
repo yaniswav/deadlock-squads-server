@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import {
+  BugReportForwardError,
   ForbiddenError,
   LimitReachedError,
   NotFoundError,
@@ -29,6 +30,7 @@ import {
 import type { AppEnv } from "./http";
 import { logger } from "./logger";
 import { createAuthRoutes } from "./routes/auth";
+import { createBugReportRoutes, type WebhookFetch } from "./routes/bug-reports";
 import { createInvitationRoutes } from "./routes/invitations";
 import { createJoinRoutes } from "./routes/join";
 import { createLoadoutRoutes } from "./routes/loadout";
@@ -40,14 +42,11 @@ import type { OpenIdFields } from "./steam-openid";
 /** Leaves room for the JSON envelope around a loadout at its byte cap. */
 const MAX_REQUEST_BYTES = 2 * MAX_LOADOUT_BYTES;
 const MAX_AUTH_REQUEST_BYTES = 4 * 1024;
+/** A full report is about 22k characters; JSON escapes can take up to 6 bytes each. */
+const MAX_BUG_REPORT_REQUEST_BYTES = 160 * 1024;
 const WRITE_PROBE_INTERVAL_MS = 30_000;
 const ACCEPT_INVITATION_PATH = /^\/v1\/invitations\/[^/]+\/accept$/;
 const DECLINE_INVITATION_PATH = /^\/v1\/invitations\/[^/]+$/;
-const SERVER_INFO: SyncServerInfo = {
-  app: SYNC_SERVER_APP,
-  protocol: SYNC_PROTOCOL_VERSION,
-  auth: SYNC_AUTH_STEAM_OPENID,
-};
 
 export interface AppOptions {
   db: Database;
@@ -66,6 +65,9 @@ export interface AppOptions {
   /** Confirms with Steam that it signed an assertion; throws ProviderError when Steam does not answer. */
   verifySteamAssertion: (fields: OpenIdFields) => Promise<boolean>;
   clock: () => number;
+  /** Discord webhook bug reports are forwarded to; undefined turns them off. */
+  bugReportWebhookUrl?: string;
+  fetchWebhook?: WebhookFetch;
 }
 
 /** What an account outside the allow-list may do in `closed` mode before it belongs to a squad. */
@@ -86,6 +88,7 @@ const errorResponse = (error: Error, c: Context) => {
     error instanceof NotFoundError ||
     error instanceof LimitReachedError ||
     error instanceof RateLimitError ||
+    error instanceof BugReportForwardError ||
     error instanceof UnsupportedMediaTypeError
   ) {
     return c.json({ error: error.message, code: error.code }, error.status);
@@ -103,7 +106,19 @@ export const createApp = ({
   resolveClientIp,
   verifySteamAssertion,
   clock,
+  bugReportWebhookUrl,
+  fetchWebhook = fetch,
 }: AppOptions) => {
+  const serverInfo: SyncServerInfo = {
+    app: SYNC_SERVER_APP,
+    protocol: SYNC_PROTOCOL_VERSION,
+    auth: SYNC_AUTH_STEAM_OPENID,
+    bugReports: bugReportWebhookUrl !== undefined,
+  };
+  const requestBodyLimit = bodyLimit({ maxSize: MAX_REQUEST_BYTES });
+  const bugReportBodyLimit = bodyLimit({
+    maxSize: MAX_BUG_REPORT_REQUEST_BYTES,
+  });
   const isFullyAdmitted = (steamId: string) =>
     accessMode === "open" || allowedSteamIds.has(steamId);
   let writeProbe = { checkedAt: Number.NEGATIVE_INFINITY, writable: true };
@@ -120,7 +135,7 @@ export const createApp = ({
     })
     .get(SYNC_ROUTES.info, (c) => {
       c.header("Cache-Control", "public, max-age=60");
-      return c.json(SERVER_INFO);
+      return c.json(serverInfo);
     })
     .use("/auth/*", bodyLimit({ maxSize: MAX_AUTH_REQUEST_BYTES }))
     .route(
@@ -137,7 +152,10 @@ export const createApp = ({
     )
     .use(
       "/v1/*",
-      bodyLimit({ maxSize: MAX_REQUEST_BYTES }),
+      (c, next) =>
+        c.req.path === SYNC_ROUTES.bugReports
+          ? bugReportBodyLimit(c, next)
+          : requestBodyLimit(c, next),
       async (c, next) => {
         const steamId = await resolveSteamId(c);
         if (steamId === null) throw new UnauthorizedError();
@@ -187,5 +205,14 @@ export const createApp = ({
       ),
     )
     .route(SYNC_ROUTES.invitations, createInvitationRoutes(db, clock))
+    .route(
+      SYNC_ROUTES.bugReports,
+      createBugReportRoutes({
+        webhookUrl: bugReportWebhookUrl,
+        fetchWebhook,
+        clock,
+        resolveClientIp,
+      }),
+    )
     .onError(errorResponse);
 };

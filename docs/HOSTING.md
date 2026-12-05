@@ -80,6 +80,7 @@ Set these values in `.env`:
 | `ACCESS_MODE`       | `strict` for a first deployment. See [Access modes](#4-access-modes).                            |
 | `ALLOWED_STEAM_IDS` | Your SteamID64 and your friends', separated by commas, no spaces needed.                         |
 | `TRUSTED_PROXY`     | `true`. Caddy is the single proxy in front of the server and appends the real client address.  |
+| `BUG_REPORT_WEBHOOK_URL` | Optional. A Discord webhook URL (`https`) that receives bug reports players send from the Squads tab. The server stores nothing. Leave empty to turn bug reports off. |
 
 Example:
 
@@ -134,7 +135,7 @@ What each answer means:
 | -------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `/health`      | `{"status":"ok"}`                                   | The server runs and its database takes writes.                                                |
 | `/health`      | `{"status":"degraded"}` with status 503             | The server runs but cannot write to its database (disk full or read-only). Reads still work. |
-| `/info`        | `{"app":"deadlock-mod-manager-sync","protocol":1,"auth":"steam-openid"}` | This is a Squads server speaking protocol 1, with Steam sign-in. The manager checks `app` and `protocol`. |
+| `/info`        | `{"app":"deadlock-mod-manager-sync","protocol":1,"auth":"steam-openid","bugReports":false}` | This is a Squads server speaking protocol 1, with Steam sign-in; `bugReports` is `true` when `BUG_REPORT_WEBHOOK_URL` is set. The manager checks `app` and `protocol`. |
 | `/v1/squads`   | `401`                                               | Authentication is enforced, as it should be without a token.                                  |
 
 If `curl` complains about the certificate or cannot connect, see [Troubleshooting](#8-troubleshooting).

@@ -41,6 +41,17 @@ const envSchema = z.object({
     .enum(["true", "false"])
     .default("false")
     .transform((value) => value === "true"),
+  /** Discord webhook that receives bug reports; unset or empty turns `POST /v1/bug-reports` off. */
+  BUG_REPORT_WEBHOOK_URL: z
+    .string()
+    .optional()
+    .transform((value) => value || undefined)
+    .refine(
+      (value) =>
+        value === undefined ||
+        (URL.canParse(value) && new URL(value).protocol === "https:"),
+      "must be an https URL",
+    ),
 });
 
 export const parseEnv = (source: Record<string, string | undefined>) => {

@@ -272,6 +272,7 @@ describe("admission", () => {
       app: "deadlock-mod-manager-sync",
       protocol: 1,
       auth: "steam-openid",
+      bugReports: false,
     });
   });
 

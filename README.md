@@ -83,6 +83,7 @@ Settings are environment variables. The server refuses to start when one is inva
 | `ACCESS_MODE`       | `closed`         | `strict`, `closed` or `open`. See below.                                                                                                  |
 | `ALLOWED_STEAM_IDS` | empty            | Comma-separated SteamID64 values (17 digits each). Any other value stops the server at start.                                            |
 | `TRUSTED_PROXY`     | `false`          | `true` only when exactly one reverse proxy in front of the server appends the client address to `X-Forwarded-For`.                       |
+| `BUG_REPORT_WEBHOOK_URL` | empty       | Optional Discord webhook URL (`https` only). When set, signed-in players can send bug reports from the Squads tab and the server forwards each one to this webhook. Empty turns bug reports off. |
 | `PORT`              | `3010`           | Port the server listens on.                                                                                                               |
 | `DB_PATH`           | `./data/sync.db` | Path of the SQLite file. The Docker image sets `/data/sync.db`. The folder is created if missing.                                         |
 | `SYNC_DOMAIN`       | none             | Used by the example Caddy setup only, not by the server.                                                                                  |
@@ -102,7 +103,7 @@ This table is a map, not a specification. The reference client is the source of 
 | Method | Path                               | Auth   | Purpose                                                       |
 | ------ | ---------------------------------- | ------ | ------------------------------------------------------------- |
 | GET    | `/health`                          | none   | `{"status":"ok"}`, or 503 `{"status":"degraded"}` when the database stops taking writes |
-| GET    | `/info`                            | none   | `{"app":"deadlock-mod-manager-sync","protocol":1,"auth":"steam-openid"}`, used by the manager to recognise a server; a server without `auth` counts as Steam sign-in |
+| GET    | `/info`                            | none   | `{"app":"deadlock-mod-manager-sync","protocol":1,"auth":"steam-openid","bugReports":false}`, used by the manager to recognise a server; a server without `auth` counts as Steam sign-in, and one without `bugReports` has bug reports off |
 | GET    | `/join/:code`                      | none   | Invite landing page that opens the manager                    |
 | POST   | `/auth/login/start`                | none   | Start a Steam sign-in, returns the URL to open                |
 | GET    | `/auth/steam/begin`                | none   | Redirect to Steam                                             |
@@ -132,6 +133,7 @@ This table is a map, not a specification. The reference client is the source of 
 | POST   | `/v1/invitations/:squadId/accept`  | bearer | Accept an invitation and join the squad                       |
 | DELETE | `/v1/invitations/:squadId`         | bearer | Decline an invitation                                         |
 | POST   | `/v1/users/lookup`                 | bearer | Find which of up to 100 Steam IDs use this server and let friends see it (accounts the server lists) |
+| POST   | `/v1/bug-reports`                  | bearer | Forward a bug report (description, recent Squads log lines, app version, OS) to `BUG_REPORT_WEBHOOK_URL` as a Discord message with a `report.txt` attachment; answers `202` with a report id. Nothing is stored, the report text is not logged and the Steam ID is not forwarded. `404` when the webhook is unset, `502` when Discord does not accept the message |
 
 ## Limits
 
@@ -156,6 +158,7 @@ This table is a map, not a specification. The reference client is the source of 
 | Profile updates                       | 20 per 10 minutes per account                 |
 | Visibility switches (`discoverable` alone) | 20 per 10 minutes per account, counted apart from profile updates |
 | Squads user lookups                   | 100 ids per request; 20 requests and 300 ids per hour per account; 500 ids per hour per client address |
+| Bug reports                           | 3 per hour per account, 5 per hour per client address, 30 per hour in total |
 | Status updates                        | 12 per minute per account                     |
 | Skin publishes                        | 60 per 10 minutes per account                 |
 | Request body                          | 4 KB on `/auth`, 24 KB on `/v1`               |

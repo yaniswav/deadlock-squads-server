@@ -1,6 +1,6 @@
 {
   "name": "deadlock-squads-server",
-  "version": "0.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Self-hostable Squads sync server for Deadlock Mod Manager: friends share which skins they run.",
   "license": "GPL-3.0-only",

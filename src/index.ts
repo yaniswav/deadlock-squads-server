@@ -21,6 +21,7 @@ const app = createApp({
   resolveClientIp: createClientIpResolver(env.TRUSTED_PROXY),
   verifySteamAssertion: verifyWithSteam,
   clock,
+  bugReportWebhookUrl: env.BUG_REPORT_WEBHOOK_URL,
 });
 
 const server = Bun.serve({ port: env.PORT, fetch: app.fetch });
@@ -32,6 +33,7 @@ logger
     accessMode: env.ACCESS_MODE,
     allowedSteamIds: allowedSteamIds.size,
     trustedProxy: env.TRUSTED_PROXY,
+    bugReports: env.BUG_REPORT_WEBHOOK_URL !== undefined,
   })
   .info("Sync server started");
 

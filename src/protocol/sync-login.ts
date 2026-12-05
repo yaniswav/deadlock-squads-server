@@ -32,6 +32,7 @@ export const SYNC_ROUTES = {
   invitations: "/v1/invitations",
   users: "/v1/users",
   userLookup: "/v1/users/lookup",
+  bugReports: "/v1/bug-reports",
 } as const;
 
 /** `auth` is a string, not an enum, so a client keeps parsing servers that add another sign-in. */
@@ -39,6 +40,8 @@ export const syncServerInfoSchema = z.object({
   app: z.literal(SYNC_SERVER_APP),
   protocol: z.number().int(),
   auth: z.string().default(SYNC_AUTH_STEAM_OPENID),
+  /** Whether `POST /v1/bug-reports` is on; servers that predate the field have it off. */
+  bugReports: z.boolean().default(false),
 });
 export type SyncServerInfo = z.infer<typeof syncServerInfoSchema>;
 
@@ -70,3 +73,19 @@ export const exchangeLoginResponseSchema = z.object({
   expiresAt: z.string().datetime(),
 });
 export type ExchangeLoginResponse = z.infer<typeof exchangeLoginResponseSchema>;
+
+export const MAX_BUG_REPORT_DESCRIPTION_LENGTH = 2000;
+export const MAX_BUG_REPORT_LOGS_LENGTH = 20_000;
+
+export const createBugReportInputSchema = z.strictObject({
+  description: z.string().trim().min(1).max(MAX_BUG_REPORT_DESCRIPTION_LENGTH),
+  logs: z.string().max(MAX_BUG_REPORT_LOGS_LENGTH),
+  appVersion: z.string().max(64),
+  os: z.string().max(64),
+});
+export type CreateBugReportInput = z.infer<typeof createBugReportInputSchema>;
+
+export const createBugReportResponseSchema = z.object({ id: z.string() });
+export type CreateBugReportResponse = z.infer<
+  typeof createBugReportResponseSchema
+>;

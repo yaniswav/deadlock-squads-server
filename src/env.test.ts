@@ -23,3 +23,17 @@ it("accepts an https origin, or plain http on localhost, as PUBLIC_URL", () => {
     expect(() => publicUrl(value)).toThrow(ConfigurationError);
   }
 });
+
+it("turns bug reports on only for an https webhook URL", () => {
+  const webhook = (value?: string) =>
+    parseEnv({ PUBLIC_URL: ORIGIN, BUG_REPORT_WEBHOOK_URL: value })
+      .BUG_REPORT_WEBHOOK_URL;
+  expect(webhook()).toBeUndefined();
+  expect(webhook("")).toBeUndefined();
+  expect(webhook("https://discord.com/api/webhooks/1/x")).toBe(
+    "https://discord.com/api/webhooks/1/x",
+  );
+  for (const value of ["http://discord.com/api/webhooks/1/x", "discord.com"]) {
+    expect(() => webhook(value)).toThrow(ConfigurationError);
+  }
+});
